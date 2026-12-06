@@ -1,0 +1,240 @@
+"""Glue code: runs every check, scores the result and builds reports."""
+
+from __future__ import annotations
+
+import html
+import io
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Optional
+
+import pandas as pd
+
+from .code_checks import CodeContext, run_code_checks
+from .data_checks import DataProfile, detect_date_columns, impact_test, run_data_checks, too_good_finding
+from .llm_reviewer import AIReview
+from .models import Finding, Severity
+from .notebook_parser import CodeCell, notebook_as_text, parse_notebook_bytes
+
+
+@dataclass
+class AnalysisResult:
+    findings: list[Finding]
+    cells: list[CodeCell]
+    target: Optional[str]
+    target_source: str
+    code_ctx: Optional[CodeContext]
+    profile: Optional[DataProfile]
+    impact: Optional[dict]
+    ai: Optional[AIReview] = None
+    resolved: list[Finding] = field(default_factory=list)   # data issues the notebook already handles
+    notebook_name: str = ""
+    dataset_name: str = ""
+    created: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
+
+    # ---------------------------------------------------------------- score
+    def active_findings(self) -> list[Finding]:
+        """Findings minus those the AI reviewer marked as false positives."""
+        if not self.ai or not self.ai.ok:
+            return self.findings
+        rule_count = len(self.findings) - len(self.ai.additional)
+        return [f for i, f in enumerate(self.findings)
+                if not (i < rule_count and self.ai.verdicts.get(i, ("",))[0] == "false_positive")]
+
+    @property
+    def risk_score(self) -> int:
+        return min(100, sum(f.severity.weight for f in self.active_findings()))
+
+    @property
+    def verdict(self) -> str:
+        s = self.risk_score
+        if s >= 40:
+            return "High risk: the reported score is probably not trustworthy"
+        if s >= 10:
+            return "Some risk: fix the issues below before trusting the score"
+        if s > 0:
+            return "Low risk: only minor things to double-check"
+        return "No leakage found by the checks"
+
+    def counts(self) -> dict[str, int]:
+        out = {s.value: 0 for s in Severity}
+        for f in self.active_findings():
+            out[f.severity.value] += 1
+        return out
+
+    def summary_text(self) -> str:
+        if self.ai and self.ai.ok and self.ai.summary:
+            return self.ai.summary
+        c = self.counts()
+        total = sum(c.values())
+        if total:
+            parts = [f"LeakLens found {total} possible problem(s): "
+                     f"{c['High']} high, {c['Medium']} medium and {c['Low']} low severity."]
+        else:
+            parts = ["LeakLens found no leakage problems in this notebook."]
+        if self.resolved:
+            parts.append(f"The dataset itself has {len(self.resolved)} leakage trap(s) (e.g. "
+                         f"{self.resolved[0].title.lower()}), but your notebook already handles them.")
+        if self.impact and self.impact.get("naive") and self.impact.get("clean"):
+            m = next(iter(self.impact["naive"]))
+            a, b = self.impact["naive"][m], self.impact["clean"].get(m)
+            if b is not None and a - b > 0.01:
+                parts.append(f"Impact test on this dataset: a careless setup scores {m} = {a:.3f}, a clean setup "
+                             f"{b:.3f}, so about {a - b:.3f} of a careless score would come from leakage.")
+            elif b is not None:
+                parts.append(f"Impact test: the score barely changes when leaks are removed ({a:.3f} vs {b:.3f}).")
+        high = [f.title for f in self.active_findings() if f.severity == Severity.HIGH][:3]
+        if high:
+            parts.append("Most serious: " + "; ".join(high) + ".")
+        return " ".join(parts)
+
+    # ------------------------------------------------------------- exports
+    def to_markdown(self) -> str:
+        lines = [f"# LeakLens Data Leakage Report", "",
+                 f"- **Notebook:** {self.notebook_name or '-'}",
+                 f"- **Dataset:** {self.dataset_name or '-'}",
+                 f"- **Target column:** {self.target or '-'} ({self.target_source})",
+                 f"- **Generated:** {self.created}",
+                 f"- **Leakage risk score:** {self.risk_score}/100 ({self.verdict})", "",
+                 "## Summary", "", self.summary_text(), ""]
+        if self.impact and self.impact.get("naive"):
+            lines += ["## Impact test", "",
+                      "| Metric | Leaky setup | Clean setup |", "|---|---|---|"]
+            for m, v in self.impact["naive"].items():
+                cv = self.impact["clean"].get(m)
+                lines.append(f"| {m} | {v:.3f} | {cv:.3f} |" if cv is not None else f"| {m} | {v:.3f} | - |")
+            lines += ["", f"Clean setup: dropped {', '.join(self.impact['dropped_columns']) or 'nothing'}; "
+                          f"removed {self.impact['duplicates_removed']} duplicate rows; {self.impact['split']}.", ""]
+        lines += ["## Findings", ""]
+        for i, f in enumerate(sorted(self.active_findings(), key=lambda x: x.severity.rank), 1):
+            lines += [f"### {i}. {f.severity.icon} [{f.severity.value}] {f.title}",
+                      f"*{f.category}{' | ' + f.location if f.location else ''}*", "",
+                      f"**What is wrong:** {f.explanation}", "", f"**How to fix:** {f.fix}", ""]
+            if f.evidence:
+                lines += [f"**Evidence:** `{f.evidence}`", ""]
+            if f.fix_code:
+                lines += ["```python", f.fix_code, "```", ""]
+        if self.ai and self.ai.ok and self.ai.fixed_code:
+            lines += ["## AI-corrected code", "", "```python", self.ai.fixed_code, "```", ""]
+        return "\n".join(lines)
+
+    def to_html(self) -> str:
+        import markdown_it  # bundled with streamlit (markdown-it-py)
+        body = markdown_it.MarkdownIt("commonmark").enable("table").render(self.to_markdown())
+        return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<title>LeakLens report - {html.escape(self.notebook_name)}</title>
+<style>
+body{{font-family:Segoe UI,Arial,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;color:#1f2933;line-height:1.55}}
+h1{{color:#0b4f6c}} h2{{border-bottom:2px solid #e4e7eb;padding-bottom:4px;margin-top:32px}}
+h3{{margin-bottom:2px}} pre{{background:#f5f7fa;padding:12px;border-radius:6px;overflow-x:auto}}
+code{{background:#f5f7fa;padding:1px 4px;border-radius:3px}} table{{border-collapse:collapse}}
+td,th{{border:1px solid #cbd2d9;padding:6px 14px}}
+</style></head><body>{body}</body></html>"""
+
+
+# --------------------------------------------------------------------------
+def read_dataset(data: bytes, filename: str) -> pd.DataFrame:
+    name = filename.lower()
+    buf = io.BytesIO(data)
+    if name.endswith((".xlsx", ".xls")):
+        return pd.read_excel(buf)
+    if name.endswith(".parquet"):
+        return pd.read_parquet(buf)
+    if name.endswith(".json"):
+        return pd.read_json(buf)
+    try:
+        return pd.read_csv(buf)
+    except UnicodeDecodeError:
+        buf.seek(0)
+        return pd.read_csv(buf, encoding="latin-1")
+
+
+def dataset_summary(df: pd.DataFrame, prof: Optional[DataProfile], target: Optional[str]) -> str:
+    rows = [f"{len(df):,} rows x {df.shape[1]} columns. Target: {target}. Task: {prof.task if prof else '?'}"]
+    for c in df.columns[:60]:
+        s = df[c]
+        power = ""
+        if prof and c in prof.feature_power:
+            power = f", single-feature {prof.power_metric}={prof.feature_power[c]:.3f}"
+        sample = ", ".join(map(str, s.dropna().unique()[:3]))
+        rows.append(f"- {c} ({s.dtype}, {s.isna().mean():.0%} missing, {s.nunique()} unique{power}); e.g. {sample}")
+    if prof:
+        rows.append(f"Duplicate rows: {prof.duplicate_rows}. Date columns: {prof.date_columns}. "
+                    f"ID columns: {prof.id_columns}. Group column: {prof.group_column}.")
+    return "\n".join(rows)
+
+
+def analyze_project(notebook_bytes: bytes, notebook_name: str,
+                    df: Optional[pd.DataFrame] = None, dataset_name: str = "",
+                    target: Optional[str] = None, run_impact: bool = True) -> AnalysisResult:
+    """Run all rule-based checks. (The AI review is added separately so the
+    tool keeps working offline / without an API key.)"""
+    cells = parse_notebook_bytes(notebook_bytes, notebook_name) if notebook_bytes else []
+
+    has_dates = bool(df is not None and detect_date_columns(df, {target} if target else set()))
+    code_findings, ctx = run_code_checks(cells, dataset_has_dates=has_dates, target=target) if cells else ([], None)
+
+    target_source = "chosen by you" if target else ""
+    if not target and ctx and ctx.target_guess:
+        if df is None or ctx.target_guess in df.columns:
+            target, target_source = ctx.target_guess, "detected from the notebook code"
+            # re-run so target-specific code rules can use it
+            code_findings, ctx = run_code_checks(cells, dataset_has_dates=has_dates, target=target)
+
+    data_findings, prof, impact, resolved = [], None, None, []
+    if df is not None and target and target in df.columns:
+        data_findings, prof = run_data_checks(df, target)
+        if ctx is not None:
+            data_findings, resolved = _reconcile(data_findings, ctx)
+        else:
+            resolved = []
+        if run_impact:
+            try:
+                impact = impact_test(df, target, prof, data_findings + resolved)
+                flagged = {c for f in data_findings + resolved if f.severity != Severity.LOW for c in f.columns}
+                tg = too_good_finding(impact, flagged)
+                if tg is not None:
+                    tg_kept, tg_res = _reconcile([tg], ctx) if ctx is not None and tg.columns else ([tg], [])
+                    data_findings += tg_kept
+                    resolved += tg_res
+            except Exception as exc:          # never let the impact test break the report
+                impact = {"naive": {}, "clean": {}, "error": str(exc), "dropped_columns": [],
+                          "duplicates_removed": 0, "split": ""}
+
+    findings = sorted(code_findings + data_findings, key=lambda f: (f.severity.rank, f.category))
+    return AnalysisResult(findings=findings, cells=cells, target=target, target_source=target_source,
+                          code_ctx=ctx, profile=prof, impact=impact, resolved=resolved,
+                          notebook_name=notebook_name, dataset_name=dataset_name)
+
+
+def _reconcile(data_findings: list[Finding], ctx: CodeContext) -> tuple[list[Finding], list[Finding]]:
+    """A problem in the raw dataset is harmless if the notebook already deals with it
+    (e.g. it drops the leaky column, removes duplicates before splitting, or uses a
+    group / time-based split). Those findings are moved to a 'resolved' list."""
+    dropped = set(ctx.dropped_columns)
+    safe_split = ctx.group_split_used or (ctx.has_split and not ctx.random_split_used and not ctx.random_cv_used)
+    keep, resolved = [], []
+    for f in data_findings:
+        handled = False
+        if f.check_id in ("near_copy_of_target", "missingness_leak", "id_column", "suspicious_name",
+                          "target_name_in_feature",
+                          "too_good_to_be_true"):
+            handled = bool(f.columns) and all(c in dropped for c in f.columns)
+        elif f.check_id == "duplicate_rows":
+            handled = ctx.drops_duplicates_early
+        elif f.check_id == "group_leakage":
+            handled = safe_split or bool(f.columns and f.columns[0] in dropped and safe_split)
+        (resolved if handled else keep).append(f)
+    return keep, resolved
+
+
+def attach_ai_review(result: AnalysisResult, review: AIReview) -> None:
+    result.ai = review
+    if review.ok:
+        result.findings = result.findings + review.additional
+
+
+def ai_inputs(result: AnalysisResult, df: Optional[pd.DataFrame]) -> tuple[str, str]:
+    nb_text = notebook_as_text(result.cells) if result.cells else "(no notebook uploaded)"
+    ds = dataset_summary(df, result.profile, result.target) if df is not None else "(no dataset uploaded)"
+    return nb_text, ds
