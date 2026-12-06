@@ -181,6 +181,9 @@ and the AI response parser with a mocked LLM. All 17 tests pass.
 
 ## 9. How to Run
 
+**Live app:** https://leaklens-ttds.streamlit.app  
+**Source code:** https://github.com/MaheenFatima039/leaklens
+
 ```bash
 pip install -r requirements.txt
 streamlit run app.py        # or double-click run_app.bat on Windows

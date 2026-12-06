@@ -2,6 +2,8 @@
 
 **LeakLens finds the hidden mistakes that make a machine-learning model look better than it really is.**
 
+**Live app:** https://leaklens-ttds.streamlit.app
+
 You upload a Jupyter notebook and its dataset. LeakLens:
 
 1. **Reads the code** and finds leakage mistakes (scaling before the split, fitting on test data, target encoding on all rows, ...).

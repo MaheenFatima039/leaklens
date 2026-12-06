@@ -241,8 +241,8 @@ if not has_input:
     with panel:
         with st.container(key="upload_panel"):
             st.markdown('<div class="ll-panel-title">Audit a project</div>'
-                        '<div class="ll-panel-sub">Your files stay on this computer. Only the AI review (if turned on) '
-                        'sends the code and a column summary to the AI provider.</div>', unsafe_allow_html=True)
+                        '<div class="ll-panel-sub">Files are only used for this audit and are not saved. The AI review '
+                        '(if turned on) sends the code and a column summary to the AI provider.</div>', unsafe_allow_html=True)
             nb_file, data_file = upload_widgets()
     with hero:
         st.markdown(f"""
