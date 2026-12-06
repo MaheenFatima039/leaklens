@@ -269,3 +269,20 @@ def test_friendly_error_for_bad_key():
     resp.status_code = 401
     resp._content = b'{"error":{"message":"Invalid API Key"}}'
     assert "key was rejected" in friendly_error(requests.HTTPError(response=resp))
+
+
+def test_ai_duplicates_of_rule_findings_are_dropped():
+    from leaklens.analyzer import attach_ai_review
+    from leaklens.llm_reviewer import AIReview
+    from leaklens.models import Finding, Severity
+    df = pd.read_csv(DEMO / "loan_data.csv")
+    res = analyze_project((DEMO / "1_leaky_loan_model.ipynb").read_bytes(), "leaky.ipynb", df)
+    before = len(res.findings)
+    dup1 = Finding("ai_x", "Leakage via late_payments_count feature", Severity.HIGH, "AI review", "x", "y",
+                   cell=5, line=2, columns=["late_payments_count"], source="llm")
+    dup2 = Finding("ai_y", "Leakage via customer_id as predictor", Severity.HIGH, "AI review", "x", "y",
+                   cell=5, line=2, source="llm")
+    new = Finding("ai_z", "Hyper-parameters tuned on the test set", Severity.HIGH, "AI review", "x", "y",
+                  cell=10, line=1, source="llm")
+    attach_ai_review(res, AIReview(ok=True, additional=[dup1, dup2, new]))
+    assert len(res.findings) == before + 1 and res.findings[-1].title.startswith("Hyper")

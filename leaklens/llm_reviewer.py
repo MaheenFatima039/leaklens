@@ -203,8 +203,11 @@ def build_prompt(notebook_text: str, dataset_summary: str, findings: list[Findin
     rule_list = "\n".join(
         f"[{i}] ({f.severity.value}) {f.title} | {f.location or 'dataset'} | evidence: {f.evidence}"
         for i, f in enumerate(findings)) or "(none)"
+    covered = sorted({c for f in findings for c in f.columns})
+    note = (f"\nColumns already covered by the rule findings (do NOT report them again in 'additional'): "
+            f"{', '.join(covered)}" if covered else "")
     return (f"## NOTEBOOK\n{notebook_text}\n\n## DATASET SUMMARY\n{dataset_summary}\n\n"
-            f"## RULE-BASED FINDINGS\n{rule_list}\n\nReturn the JSON now.")
+            f"## RULE-BASED FINDINGS\n{rule_list}{note}\n\nReturn the JSON now.")
 
 
 def run_ai_review(provider: str, api_key: str, notebook_text: str, dataset_summary: str,

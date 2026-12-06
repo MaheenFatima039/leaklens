@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import io
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
@@ -228,9 +229,27 @@ def _reconcile(data_findings: list[Finding], ctx: CodeContext) -> tuple[list[Fin
     return keep, resolved
 
 
+def _is_duplicate(ai: Finding, existing: list[Finding]) -> bool:
+    """True if an AI finding only repeats a problem the rule checks already reported
+    (same column, or the same rule at the same notebook line)."""
+    flagged = {c.lower() for f in existing for c in f.columns}
+    ai_cols = {c.lower() for c in ai.columns}
+    title = ai.title.lower()
+    if ai_cols & flagged or any(c and c in title for c in flagged):
+        return True
+    for f in existing:
+        if f.cell is not None and f.cell == ai.cell and f.line == ai.line and f.category == "Code":
+            words = set(re.findall(r"[a-z_]{5,}", f.title.lower()))
+            if words & set(re.findall(r"[a-z_]{5,}", title)):
+                return True
+    return False
+
+
 def attach_ai_review(result: AnalysisResult, review: AIReview) -> None:
     result.ai = review
     if review.ok:
+        existing = result.findings + result.resolved
+        review.additional = [f for f in review.additional if not _is_duplicate(f, existing)]
         result.findings = result.findings + review.additional
 
 
