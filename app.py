@@ -11,7 +11,9 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
+from gauge import gauge_html
 from leaklens import __version__
 from leaklens.analyzer import ai_inputs, analyze_project, attach_ai_review, read_dataset
 from leaklens.code_checks import run_code_checks
@@ -340,53 +342,39 @@ if result.ai and not result.ai.ok:
 
 score = result.risk_score
 score_color = SEV_COLOR["High"] if score >= 40 else SEV_COLOR["Medium"] if score >= 10 else SAFE
-circ = 2 * 3.14159 * 70
-lens = f"""
-<svg viewBox="0 0 180 180" width="100%" style="max-width:210px" role="img" aria-label="Leakage risk {score} of 100">
-  <circle cx="90" cy="90" r="70" fill="none" stroke="{SURFACE2}" stroke-width="14"/>
-  <circle cx="90" cy="90" r="70" fill="none" stroke="{score_color}" stroke-width="14" stroke-linecap="round"
-          stroke-dasharray="{circ * score / 100:.1f} {circ:.1f}" transform="rotate(-90 90 90)"/>
-  <circle cx="90" cy="90" r="54" fill="none" stroke="{LINE}" stroke-width="1"/>
-  <text x="90" y="92" text-anchor="middle" font-family="Manrope, sans-serif" font-size="44" font-weight="800" fill="{TEXT}">{score}</text>
-  <text x="90" y="116" text-anchor="middle" font-family="Manrope, sans-serif" font-size="12" fill="{MUTED}">leakage risk / 100</text>
-</svg>"""
+counts = result.counts()
+imp = result.impact
+verdict, _, advice = result.verdict.partition(": ")
+
+# speed-test style dial: needle sweeps to the risk score, then the readouts count up
+readouts = []
+if imp and imp.get("naive") and imp.get("clean") and score == 0:
+    m = next(iter(imp["naive"]))
+    readouts = [
+        {"label": f"Honest {m}", "value": round(imp["clean"].get(m, 0), 3), "decimals": 3, "color": SAFE},
+        {"label": "Dataset traps handled", "value": len(result.resolved), "decimals": 0, "color": ACCENT},
+        {"label": "Problems found", "value": 0, "decimals": 0, "color": SAFE},
+    ]
+elif imp and imp.get("naive") and imp.get("clean"):
+    m = next(iter(imp["naive"]))
+    a, b = imp["naive"][m], imp["clean"].get(m, 0)
+    fake = max(0.0, (a - b) / a * 100) if a > 0 else 0.0
+    readouts = [
+        {"label": f"Reported {m}", "value": round(a, 3), "decimals": 3, "color": SEV_COLOR["High"]},
+        {"label": f"Honest {m}", "value": round(b, 3), "decimals": 3, "color": SAFE},
+        {"label": "Fake part of the score", "value": round(fake, 1), "decimals": 0, "suffix": "%", "color": SEV_COLOR["Medium"]},
+    ]
+else:
+    readouts = [{"label": "Findings", "value": sum(counts.values()), "decimals": 0, "color": TEXT},
+                {"label": "High severity", "value": counts["High"], "decimals": 0, "color": SEV_COLOR["High"]},
+                {"label": "Medium severity", "value": counts["Medium"], "decimals": 0, "color": SEV_COLOR["Medium"]}]
+components.html(gauge_html(score, verdict, readouts, counts), height=372, scrolling=False)
 
 with st.container(key="summary_panel"):
-    g, v = st.columns([1, 3.2], vertical_alignment="center", gap="large")
-    g.markdown(lens, unsafe_allow_html=True)
-    with v:
-        verdict, _, advice = result.verdict.partition(": ")
-        tgt = (f'Target <code>{esc(result.target)}</code> ({esc(result.target_source)})' if result.target else "")
-        st.markdown(f'<div class="ll-verdict" style="color:{score_color}">{esc(verdict)}</div>'
-                    f'<div class="ll-summary">{md_inline(advice.capitalize() + ". " if advice else "")}'
-                    f'{md_inline(result.summary_text())}</div><div class="ll-meta">{tgt}</div>',
-                    unsafe_allow_html=True)
-
-st.write("")
-counts = result.counts()
-k1, k2, k3, k4 = st.columns([1, 1, 1, 3.2])
-for col, sev, desc in [(k1, "High", "high severity"), (k2, "Medium", "medium severity"), (k3, "Low", "low severity")]:
-    col.markdown(f'<div class="ll-stat"><div class="n" style="color:{SEV_COLOR[sev] if counts[sev] else MUTED}">'
-                 f'{counts[sev]}</div><div class="l">{desc}</div></div>', unsafe_allow_html=True)
-imp = result.impact
-with k4:
-    if imp and imp.get("naive") and imp.get("clean"):
-        m = next(iter(imp["naive"]))
-        a, b = imp["naive"][m], imp["clean"].get(m, 0)
-        lo = min(0.0, b) if m == "R²" else 0.0
-
-        def width(x):
-            return max(0, min(100, (x - lo) / (1 - lo) * 100))
-        st.markdown(f"""<div class="ll-bars"><div class="h">{esc(m)} on this dataset</div>
-<div class="ll-bar-row"><span class="t">Careless setup</span><div class="ll-bar-track"><div class="ll-bar-fill"
- style="width:{width(a):.0f}%;background:{SEV_COLOR['High']}"></div></div><span class="v">{a:.3f}</span></div>
-<div class="ll-bar-row"><span class="t">Leaks removed</span><div class="ll-bar-track"><div class="ll-bar-fill"
- style="width:{width(b):.0f}%;background:{SAFE}"></div></div><span class="v">{b:.3f}</span></div></div>""",
-                    unsafe_allow_html=True)
-    else:
-        st.markdown('<div class="ll-bars"><div class="h">Score inflation</div><div class="ll-meta">'
-                    'Add a dataset and turn on the impact test in AI settings to see this.</div></div>',
-                    unsafe_allow_html=True)
+    tgt = (f'Target <code>{esc(result.target)}</code> ({esc(result.target_source)})' if result.target else "")
+    st.markdown(f'<div class="ll-summary">{md_inline(advice.capitalize() + ". " if advice else "")}'
+                f'{md_inline(result.summary_text())}</div><div class="ll-meta">{tgt}</div>',
+                unsafe_allow_html=True)
 
 st.write("")
 active = result.active_findings()
