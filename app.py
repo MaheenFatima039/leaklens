@@ -115,6 +115,9 @@ button:focus-visible {{ outline:2px solid {ACCENT} !important; outline-offset:2p
     margin-bottom:10px; color:#C3CEDB; font-size:0.95rem; line-height:1.55; }}
 .ll-issue b {{ color:{TEXT}; }}
 [data-testid="stChatMessage"] {{ background:{SURFACE}; border:1px solid {LINE}; border-radius:12px; }}
+[data-testid="stChatMessage"] h1, [data-testid="stChatMessage"] h2, [data-testid="stChatMessage"] h3 {{
+    font-size:1.08rem; font-weight:700; margin:14px 0 6px; padding:0; }}
+.stDownloadButton button[kind="primary"] {{ background:{ACCENT}; color:{INK}; border:none; }}
 
 /* findings */
 [class*="st-key-finding_"] {{ background:{SURFACE}; border:1px solid {LINE}; border-left-width:4px;
@@ -746,14 +749,15 @@ with tabs[8]:
     if result.ai and result.ai.ok and result.ai.fixed_code:
         st.markdown(f'<div class="ll-meta">Rewritten by {esc(result.ai.model)} ({esc(result.ai.provider)}). '
                     'Read it through before you use it.</div>', unsafe_allow_html=True)
-        st.code(result.ai.fixed_code, language="python", line_numbers=True)
         stem_fix = Path(result.notebook_name or "notebook").stem
         f1, f2 = st.columns(2)
         f1.download_button("Download fixed notebook (.ipynb)",
                            code_to_ipynb(result.ai.fixed_code, f"{stem_fix} (leak-free)", result.notebook_name),
-                           file_name=f"{stem_fix}_leakfree.ipynb", mime="application/x-ipynb+json", width="stretch")
+                           file_name=f"{stem_fix}_leakfree.ipynb", mime="application/x-ipynb+json", width="stretch",
+                           type="primary")
         f2.download_button("Download fixed code (.py)", result.ai.fixed_code,
                            file_name=f"{stem_fix}_leakfree.py", mime="text/x-python", width="stretch")
+        st.code(result.ai.fixed_code, language="python", line_numbers=True)
     else:
         st.markdown('<div class="ll-empty">Turn on the AI reviewer in <b>AI settings</b> (top right) to get a '
                     'complete corrected version of the notebook. Each finding already includes its own corrected '
