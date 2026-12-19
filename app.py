@@ -11,7 +11,6 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import streamlit.components.v1 as components
 
 from gauge import gauge_html
 from leaklens import __version__
@@ -411,7 +410,7 @@ else:
     readouts = [{"label": "Findings", "value": sum(counts.values()), "decimals": 0, "color": TEXT},
                 {"label": "High severity", "value": counts["High"], "decimals": 0, "color": SEV_COLOR["High"]},
                 {"label": "Medium severity", "value": counts["Medium"], "decimals": 0, "color": SEV_COLOR["Medium"]}]
-components.html(gauge_html(score, verdict, readouts, counts), height=372, scrolling=False)
+st.iframe(gauge_html(score, verdict, readouts, counts), height=372)
 
 with st.container(key="summary_panel"):
     tgt = (f'Target <code>{esc(result.target)}</code> ({esc(result.target_source)})' if result.target else "")
