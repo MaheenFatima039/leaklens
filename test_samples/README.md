@@ -1,6 +1,6 @@
 # LeakLens test projects
 
-Six small projects for testing LeakLens. **Five contain planted data leakage** and one is a **clean control**
+Seven small projects for testing LeakLens. **Six contain planted data leakage** and one is a **clean control**
 (LeakLens should find nothing there). Each folder has a dataset (`.csv`) and a notebook (`.ipynb`) that has
 already been run, so you can see the "too good" score it reports.
 
@@ -70,6 +70,14 @@ Predict `is_fraud` (about 3% fraud). **Notebook claims:** Accuracy 1.00, ROC AUC
 | Same card in train and test | Data | Medium: group leakage on `card_id` |
 | Random split on timestamped data | Code, cell 3 | Medium |
 
+## 07 · Machine failure from sensors (`sensor_readings.csv`, `machine_failure_model.ipynb`): near-duplicates
+Predict `failure_within_7d`. The notebook does everything "right" (Pipeline, exact duplicates removed, stratified split).
+**Notebook claims:** ROC AUC 0.93
+
+| Planted leak | Where | What LeakLens should report |
+|---|---|---|
+| A second gateway re-logged 40% of readings with tiny rounding differences, so `drop_duplicates()` misses them | Data | High: 44% of test rows have a near-identical twin in training; ROC AUC 0.918 on all test rows vs 0.824 on rows without a twin |
+
 ## 06 · Student performance (`student_performance.csv`, `student_model.ipynb`): CLEAN control
 Predict `passed`. Split first, all preprocessing inside a Pipeline, no leaky columns.
 **Notebook reports:** Accuracy 0.73. **LeakLens should report:** risk 0, no findings.
@@ -85,8 +93,9 @@ Predict `passed`. Split first, all preprocessing inside a Pipeline, no leaky col
 | 03 Customer churn | 100 | Accuracy 1.000 → 0.609 |
 | 04 Store sales | 100 | R² 0.883 → 0.806 |
 | 05 Credit card fraud | 100 | ROC AUC 1.000 → 0.630 |
+| 07 Sensor near-duplicates | 30 | ROC AUC 0.918 → 0.824 |
 | 06 Student performance (clean) | **0** | no change (accuracy 0.662 → 0.662) |
 
-Every planted leak in the tables above was detected, and the clean project produced no false alarms.
+Every planted leak in the tables above was detected (projects 01, 05 and the loan demo also get a *Code + data* finding pinned to the split line for their group column), and the clean project produced no false alarms.
 The rule checks can't see the *centred* part of the rolling window in project 04. LeakLens flags the feature
 because it is built from `sales`, and the AI review (if turned on) can explain the look-ahead in more detail.

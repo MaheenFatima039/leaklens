@@ -370,3 +370,53 @@ def test_chat_reply(monkeypatch):
     assert ok and text == "Fix the scaler first."
     ok, text = llm_reviewer.chat_reply("Groq (free tier)", "", "m", "context", [])
     assert not ok and "API key" in text
+
+
+# ----------------------------------------------------------------- survey gaps: group split + near-duplicates
+SAMPLES = Path(__file__).resolve().parents[1] / "test_samples"
+
+
+@pytest.mark.skipif(not (SAMPLES / "01_hospital_readmission").exists(), reason="test samples missing")
+def test_group_leak_is_pinned_to_the_split_line():
+    d = SAMPLES / "01_hospital_readmission"
+    df = pd.read_csv(d / "readmission.csv")
+    res = analyze_project((d / "readmission_model.ipynb").read_bytes(), "r.ipynb", df)
+    g = next(f for f in res.findings if f.check_id == "group_leakage")
+    assert g.category == "Code + data" and (g.cell, g.line) == (5, 1)
+    assert "patient_id" in g.title and "train_test_split" in g.evidence
+    assert "GroupShuffleSplit" in g.fix_code
+
+
+def test_group_split_cost_without_dates():
+    from leaklens.data_checks import group_split_cost, run_data_checks
+    rng = np.random.default_rng(3)
+    users = rng.integers(0, 150, 3000)
+    effect = rng.normal(0, 2.5, 150)
+    traits = rng.normal(0, 1, (150, 3))
+    df = pd.DataFrame({"user_id": users, "a": traits[users, 0] + rng.normal(0, .05, 3000),
+                       "b": traits[users, 1] + rng.normal(0, .05, 3000), "c": rng.normal(size=3000)})
+    df["y"] = (effect[users] + df["c"] + rng.normal(0, 1, 3000) > 0).astype(int)
+    _, prof = run_data_checks(df, "y")
+    assert prof.group_column == "user_id"
+    cost = group_split_cost(df, "y", prof, [])
+    assert cost["shared"] > 0.9 and cost["random"] - cost["grouped"] > 0.05   # the model recognises users
+
+
+@pytest.mark.skipif(not (SAMPLES / "07_sensor_near_duplicates").exists(), reason="test samples missing")
+def test_near_duplicates_found_and_rescored():
+    d = SAMPLES / "07_sensor_near_duplicates"
+    df = pd.read_csv(d / "sensor_readings.csv")
+    res = analyze_project((d / "machine_failure_model.ipynb").read_bytes(), "m.ipynb", df)
+    nd = next(f for f in res.findings if f.check_id == "near_duplicates")
+    assert nd.severity.value == "High" and "near-identical twin" in nd.title
+    m = res.impact["main_metric"]
+    assert res.impact["naive"][m] - res.impact["clean"][m] > 0.05
+
+
+def test_no_near_duplicate_false_alarms_on_clean_data():
+    from leaklens.data_checks import near_duplicate_check, run_data_checks
+    df = _toy(3000).drop(columns=["leak"])
+    df["z1"], df["z2"] = np.random.default_rng(5).normal(size=(2, 3000))
+    _, prof = run_data_checks(df, "y")
+    finding, stats = near_duplicate_check(df, "y", prof, [])
+    assert finding is None and stats["share"] < 0.02

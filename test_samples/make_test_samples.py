@@ -314,9 +314,56 @@ def students():
     save("06_clean_student_performance", "student_performance.csv", df, cells, "student_model.ipynb")
 
 
+# =============================================================================
+# 7. Machine failure from sensors (near-duplicate leakage)
+# =============================================================================
+def sensors():
+    rng = np.random.default_rng(77)
+    n = 3000
+    temp = rng.normal(70, 8, n)
+    vib = rng.gamma(2.0, 1.5, n)
+    pres = rng.normal(101, 4, n)
+    rpm = rng.normal(1500, 200, n)
+    hum = rng.uniform(20, 80, n)
+    volt = rng.normal(230, 6, n)
+    current = rng.normal(12, 2, n)
+    hours = rng.uniform(0, 20000, n)
+    mtype = rng.choice(["pump", "compressor", "fan"], n)
+    logit = (-3.0 + 0.08 * (temp - 70) + 0.35 * (vib - 3) + 0.00012 * (hours - 10000) + 0.004 * (rpm - 1500)
+             + 0.5 * (mtype == "compressor") + rng.normal(0, 1.6, n))
+    y = (logit > 0).astype(int)
+    df = pd.DataFrame({"temperature_c": temp.round(2), "vibration_mm_s": vib.round(3), "pressure_kpa": pres.round(2),
+                       "rpm": rpm.round(1), "humidity_pct": hum.round(1), "voltage_v": volt.round(2),
+                       "current_a": current.round(3), "operating_hours": hours.round(0), "machine_type": mtype,
+                       "failure_within_7d": y})
+    # LEAK: a second gateway re-logs 40% of readings with tiny rounding / clock differences
+    dup = df.sample(frac=0.4, random_state=5).copy()
+    for c, eps in [("temperature_c", 0.05), ("vibration_mm_s", 0.004), ("pressure_kpa", 0.05), ("rpm", 2.0),
+                   ("humidity_pct", 0.2), ("voltage_v", 0.05), ("current_a", 0.01), ("operating_hours", 1)]:
+        dup[c] = (dup[c] + rng.uniform(-eps, eps, len(dup))).round(3)
+    df = pd.concat([df, dup]).sample(frac=1, random_state=6).reset_index(drop=True)
+    cells = [
+        md("# Predicting machine failure from sensor readings\nAll preprocessing is in a Pipeline and exact duplicates are removed."),
+        code("import pandas as pd\nfrom sklearn.model_selection import train_test_split\n"
+             "from sklearn.compose import ColumnTransformer\nfrom sklearn.pipeline import Pipeline\n"
+             "from sklearn.preprocessing import StandardScaler, OneHotEncoder\n"
+             "from sklearn.ensemble import RandomForestClassifier\nfrom sklearn.metrics import accuracy_score, roc_auc_score"),
+        code("df = pd.read_csv('sensor_readings.csv')\ndf = df.drop_duplicates()        # exact copies removed\n"
+             "y = df['failure_within_7d']\nX = df.drop(columns=['failure_within_7d'])\nprint(X.shape)"),
+        code("X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=1, stratify=y)\n"
+             "num = X.select_dtypes('number').columns\n"
+             "prep = ColumnTransformer([('num', StandardScaler(), num), ('cat', OneHotEncoder(), ['machine_type'])])\n"
+             "model = Pipeline([('prep', prep), ('rf', RandomForestClassifier(n_estimators=300, random_state=1))])\n"
+             "model.fit(X_train, y_train)\n"
+             "print('Accuracy:', accuracy_score(y_test, model.predict(X_test)))\n"
+             "print('ROC AUC :', roc_auc_score(y_test, model.predict_proba(X_test)[:, 1]))"),
+    ]
+    save("07_sensor_near_duplicates", "sensor_readings.csv", df, cells, "machine_failure_model.ipynb")
+
+
 if __name__ == "__main__":
     import sys
     builders = {"hospital": hospital, "houses": houses, "churn": churn, "sales": sales,
-                "fraud": fraud, "students": students}
+                "fraud": fraud, "students": students, "sensors": sensors}
     for name in (sys.argv[1:] or builders):
         builders[name]()

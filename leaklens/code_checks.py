@@ -130,6 +130,7 @@ class CodeContext:
     drops_duplicates_early: bool = False
     random_cv_used: bool = False
     group_split_used: bool = False
+    random_split_at: Optional[tuple] = None      # (cell, line, code) of the first random split / CV
 
 
 # --------------------------------------------------------------------------
@@ -521,6 +522,8 @@ def run_code_checks(cells: list[CodeCell], dataset_has_dates: bool = False,
     # ---------------- R8: random split on time data ---------------------
     time_data = dataset_has_dates or ctx.parses_dates
     for e in ev:
+        if e.kind in ("split", "random_cv") and not e.extra.get("shuffle_false") and ctx.random_split_at is None:
+            ctx.random_split_at = (e.pos.cell, e.pos.line, e.code)
         if e.kind == "split" and not e.extra.get("shuffle_false"):
             ctx.random_split_used = True
             if time_data and not ctx.uses_time_split:

@@ -12,7 +12,8 @@ from typing import Optional
 import pandas as pd
 
 from .code_checks import CodeContext, run_code_checks
-from .data_checks import DataProfile, detect_date_columns, impact_test, run_data_checks, too_good_finding
+from .data_checks import (DataProfile, detect_date_columns, group_split_cost, impact_test, near_duplicate_check,
+                          run_data_checks, too_good_finding)
 from .llm_reviewer import AIReview
 from .models import Finding, Severity
 from .notebook_parser import CodeCell, notebook_as_text, parse_notebook_bytes
@@ -192,6 +193,7 @@ def analyze_project(notebook_bytes: bytes, notebook_name: str,
         else:
             resolved = []
         if run_impact:
+            data_findings = _extra_checks(df, target, prof, ctx, data_findings, resolved)
             try:
                 impact = impact_test(df, target, prof, data_findings + resolved)
                 flagged = {c for f in data_findings + resolved if f.severity != Severity.LOW for c in f.columns}
@@ -213,6 +215,49 @@ def analyze_project(notebook_bytes: bytes, notebook_name: str,
     return AnalysisResult(findings=findings, cells=cells, target=target, target_source=target_source,
                           code_ctx=ctx, profile=prof, impact=impact, resolved=resolved, insights=insights,
                           notebook_name=notebook_name, dataset_name=dataset_name)
+
+
+def _extra_checks(df, target, prof, ctx, data_findings: list[Finding], resolved: list[Finding]) -> list[Finding]:
+    """Checks that join code and data (survey gaps 1 and 5): a random split that ignores a group
+    column is pinned to the notebook line that made the split, with what it costs in score;
+    and near-duplicate rows across the split are counted, with an honest re-score."""
+    out = list(data_findings)
+    try:
+        nd, _ = near_duplicate_check(df, target, prof, data_findings + resolved)
+        if nd is not None:
+            out.append(nd)
+    except Exception:
+        pass
+    grp = next((f for f in out if f.check_id == "group_leakage"), None)
+    if grp is not None and ctx is not None and ctx.random_split_at:
+        cell, line, code = ctx.random_split_at
+        g = prof.group_column
+        grp.category = "Code + data"
+        grp.cell, grp.line = cell, line
+        ent = re.sub(r"[_ ]?(id|ids|key|code|no|number)$", "", g, flags=re.I).replace("_", " ").strip() or "group"
+        grp.title = f"The split ignores `{g}`: the same {ent}s appear in both train and test"
+        grp.explanation += (f" The notebook splits rows at random on this line instead of keeping each `{g}` "
+                            f"on one side.")
+        grp.evidence = code
+        cost = None
+        if not prof.date_columns:            # with dates, a time split (separate finding) is the right fix
+            try:
+                cost = group_split_cost(df, target, prof, data_findings + resolved)
+            except Exception:
+                cost = None
+        if cost and cost["grouped"] == cost["grouped"]:
+            drop = cost["random"] - cost["grouped"]
+            grp.explanation += (f" Measured on this data with a leak-free model: {cost['metric']} {cost['random']:.3f} "
+                                f"with a random split vs {cost['grouped']:.3f} when whole groups are held out "
+                                f"({drop:+.3f}{' : the random split overstates the score' if drop > 0.01 else ''}).")
+            grp.evidence = f"{code}   |   {cost['metric']}: random split {cost['random']:.3f} vs group split {cost['grouped']:.3f}"
+        grp.fix_code = ("from sklearn.model_selection import GroupShuffleSplit\n\n"
+                        "gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)\n"
+                        f"train_idx, test_idx = next(gss.split(X, y, groups=df['{g}']))\n"
+                        "X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]\n"
+                        "y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]\n\n"
+                        "# for cross-validation: GroupKFold(n_splits=5) with groups=df['" + g + "']")
+    return out
 
 
 def _reconcile(data_findings: list[Finding], ctx: CodeContext) -> tuple[list[Finding], list[Finding]]:

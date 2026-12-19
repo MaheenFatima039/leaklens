@@ -436,6 +436,17 @@ def impact_test(df: pd.DataFrame, target: str, prof: DataProfile, findings: list
     feat = [c for c in clean_df.columns if c != target and c not in drop and c not in prof.date_columns]
     ytr = tr[target].astype(str) if task == "classification" else tr[target].astype(float)
     yte = te[target].astype(str) if task == "classification" else te[target].astype(float)
+    near_note = ""
+    if any(f.check_id == "near_duplicates" for f in findings) and feat:
+        try:
+            mask = _near_twin_mask(tr, te, feat)
+            if mask is not None and (~mask).sum() >= 30:
+                te = te[~mask]
+                near_note = f"; {int(mask.sum())} near-duplicate test rows removed"
+        except Exception:
+            pass
+    ytr = tr[target].astype(str) if task == "classification" else tr[target].astype(float)
+    yte = te[target].astype(str) if task == "classification" else te[target].astype(float)
     clean_model = None
     if not feat or ytr.nunique() < 2 and task == "classification":
         clean = {}
@@ -449,7 +460,7 @@ def impact_test(df: pd.DataFrame, target: str, prof: DataProfile, findings: list
         "naive": naive, "clean": clean,
         "dropped_columns": sorted(drop | set(prof.date_columns)),
         "duplicates_removed": int(len(data) - len(clean_df)),
-        "split": split_note,
+        "split": split_note + near_note,
         "rows_used": int(len(data)),
         "too_good": bool(too_good), "main_metric": main_metric,
         "suspects": suspects,
@@ -478,3 +489,127 @@ def too_good_finding(impact: dict, already_flagged: set[str]) -> Finding | None:
         fix="Check how each suspect column was created and whether it uses the target. Remove it if it does.",
         evidence=f"{m} = {score:.3f}; permutation importance: " + (", ".join(f"{c}={v:.2f}" for c, v in suspects) or "-"),
         columns=cols)
+
+
+# --------------------------------------------------------------------------
+# group split cost  (survey gap 1: group leakage, linked to the split line)
+# --------------------------------------------------------------------------
+def _clean_frame(df: pd.DataFrame, target: str, prof: DataProfile, findings: list[Finding]):
+    """Deduplicated rows and leak-free feature list shared by the extra checks."""
+    data = df[df[target].notna()].copy()
+    if len(data) > MAX_ROWS:
+        data = data.sample(MAX_ROWS, random_state=0)
+    leaky = {c for f in findings if f.check_id in ("near_copy_of_target", "missingness_leak", "target_name_in_feature")
+             and f.severity in (Severity.HIGH, Severity.MEDIUM) for c in f.columns}
+    data = data.drop_duplicates(subset=[c for c in data.columns if c not in prof.id_columns])
+    skip = leaky | set(prof.id_columns) | set(prof.date_columns) | {target}
+    if prof.group_column:
+        skip.add(prof.group_column)
+    feats = [c for c in data.columns if c not in skip]
+    return data, feats
+
+
+def _ycol(s: pd.Series, task: str) -> pd.Series:
+    return s.astype(str) if task == "classification" else s.astype(float)
+
+
+def _main(scores: dict) -> tuple[str, float]:
+    m = "ROC AUC" if "ROC AUC" in scores else next(iter(scores))
+    return m, scores[m]
+
+
+def group_split_cost(df: pd.DataFrame, target: str, prof: DataProfile, findings: list[Finding]) -> Optional[dict]:
+    """Same leak-free model, two splits: random rows vs whole groups. The drop is what
+    ignoring the groups costs."""
+    g = prof.group_column
+    if not g:
+        return None
+    data, feats = _clean_frame(df, target, prof, findings)
+    if not feats:
+        return None
+    y = _ycol(data[target], prof.task)
+    strat = y if prof.task == "classification" and y.value_counts().min() >= 2 else None
+    tr, te = train_test_split(data, test_size=0.2, random_state=42, stratify=strat)
+    shared = float(te[g].isin(set(tr[g])).mean())
+    rnd = _evaluate(prof.task, tr[feats], te[feats], _ycol(tr[target], prof.task), _ycol(te[target], prof.task))
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+    i_tr, i_te = next(gss.split(data, groups=data[g]))
+    gtr, gte = data.iloc[i_tr], data.iloc[i_te]
+    grp = _evaluate(prof.task, gtr[feats], gte[feats], _ycol(gtr[target], prof.task), _ycol(gte[target], prof.task))
+    m, a = _main(rnd)
+    return {"metric": m, "random": a, "grouped": grp.get(m, float("nan")), "shared": shared, "group": g}
+
+
+# --------------------------------------------------------------------------
+# near-duplicates across the split  (survey gap 5)
+# --------------------------------------------------------------------------
+NEAR_TOL = 0.02          # continuous values within 2% of the column's typical spread (IQR), everything else equal
+
+
+def _near_twin_mask(train: pd.DataFrame, test: pd.DataFrame, feats: list[str]) -> Optional[np.ndarray]:
+    """True for each test row that has a near-identical row in train (None if the check does not apply)."""
+    from sklearn.neighbors import NearestNeighbors
+    both = pd.concat([train[feats], test[feats]])
+    numeric = [c for c in feats if pd.api.types.is_numeric_dtype(both[c]) and not pd.api.types.is_bool_dtype(both[c])]
+    cont = [c for c in numeric if both[c].nunique() > 20]
+    if len(cont) < 3:
+        return None
+    parts = []
+    for c in cont:
+        v = both[c].astype(float)
+        q1, q3 = v.quantile([0.25, 0.75])
+        spread = (q3 - q1) or v.std() or 1.0
+        parts.append(((v - v.median()) / spread).fillna(-1e6).to_numpy())
+    for c in feats:
+        if c not in cont:
+            parts.append(both[c].astype(str).astype("category").cat.codes.to_numpy(dtype=float) * 1000)
+    M = np.column_stack(parts)
+    n_tr = len(train)
+    dist = NearestNeighbors(n_neighbors=1, metric="chebyshev").fit(M[:n_tr]).kneighbors(M[n_tr:])[0][:, 0]
+    return dist <= NEAR_TOL
+
+
+def near_duplicate_check(df: pd.DataFrame, target: str, prof: DataProfile,
+                         findings: list[Finding]) -> tuple[Optional[Finding], Optional[dict]]:
+    """After removing exact duplicates, how many test rows have an almost identical row in
+    training? Then score the model on all test rows vs only the rows without a twin."""
+    data, feats = _clean_frame(df, target, prof, findings)
+    if len(data) < 200:
+        return None, None
+    y = _ycol(data[target], prof.task)
+    strat = y if prof.task == "classification" and y.value_counts().min() >= 2 else None
+    idx_tr, idx_te = train_test_split(np.arange(len(data)), test_size=0.2, random_state=42, stratify=strat)
+    twin = _near_twin_mask(data.iloc[idx_tr], data.iloc[idx_te], feats)
+    if twin is None:                         # fewer than 3 continuous columns: rows match by chance
+        return None, {"skipped": "fewer than 3 continuous columns"}
+    share = float(twin.mean())
+    stats = {"share": share, "count": int(twin.sum()), "test_rows": int(len(idx_te))}
+    if share < 0.02:
+        return None, stats
+    tr, te = data.iloc[idx_tr], data.iloc[idx_te]
+    ytr, yte = _ycol(tr[target], prof.task), _ycol(te[target], prof.task)
+    all_scores = _evaluate(prof.task, tr[feats], te[feats], ytr, yte)
+    honest = {}
+    if (~twin).sum() >= 30 and (prof.task != "classification" or yte[~twin].nunique() >= 2):
+        honest = _evaluate(prof.task, tr[feats], te[feats][~twin], ytr, yte[~twin])
+    m, a = _main(all_scores)
+    b = honest.get(m)
+    stats.update({"metric": m, "all_test": a, "no_twin_test": b})
+    cost = f" On all test rows the model scores {m} {a:.3f}; on test rows WITHOUT a twin it scores {b:.3f}." if b is not None else ""
+    return Finding(
+        check_id="near_duplicates", category="Data",
+        severity=Severity.HIGH if share >= 0.1 else Severity.MEDIUM,
+        title=f"{share:.0%} of test rows have a near-identical twin in training",
+        explanation=(f"Even after exact duplicates are removed, {stats['count']:,} of {stats['test_rows']:,} test rows "
+                     f"(after a random 80/20 split) are almost the same as a training row: every measurement within 2% of "
+                     f"its typical spread and every other value equal. This happens with re-logged sensor readings, copied records or "
+                     f"augmented data. The model is partly tested on rows it has effectively seen.{cost}"),
+        fix=("Find out why near-copies exist. Merge or remove them before splitting, or keep each family of near-copies "
+             "on one side of the split (group them and use GroupShuffleSplit)."),
+        evidence=(f"{share:.1%} of test rows within 2% of IQR on every continuous column (and equal on all others) of a training row"
+                  + (f"; {m}: {a:.3f} on all test rows vs {b:.3f} on rows without a twin" if b is not None else "")),
+        fix_code=("# round the measurements and drop the near-copies before splitting\n"
+                  "cols = X.select_dtypes('number').columns\n"
+                  "key = (df[cols] / df[cols].std()).round(1).astype(str).agg('|'.join, axis=1)\n"
+                  "df = df.loc[~key.duplicated()]"),
+        columns=[]), stats

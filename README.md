@@ -24,6 +24,17 @@ You upload a Jupyter notebook and its dataset. LeakLens:
 | **Fixed code** | Download the AI-corrected notebook as a ready-to-run **.ipynb** (or .py) |
 | **Load from a link** | Audit a notebook and dataset straight from GitHub, or from Kaggle with a Kaggle API key |
 
+### New in v1.2: the two biggest gaps in existing leakage tools
+
+A survey of 14 existing detectors (static analysers, IDE plugins, Deepchecks, cleanlab, DataRobot, H2O, SageMaker ...) found that
+**none checks for group leakage**, and **none reads the code and the data together and measures the cost of a leak**.
+LeakLens now does both:
+
+| Check | What it does |
+|---|---|
+| **Group split check (code + data)** | When the data has a column like `patient_id` or `customer_id` and the notebook splits rows at random, LeakLens points to the exact split line, measures the score with a random split vs a group split, and gives `GroupShuffleSplit` / `GroupKFold` code |
+| **Near-duplicates across the split** | After exact duplicates are removed, finds test rows that are almost identical to a training row (re-logged readings, copied records), then re-scores the model on test rows without a twin to show the honest number |
+
 Fairness, overfitting and SHAP all run on the **leak-free** model from the impact test, so they describe an honest model. They never change the leakage risk score.
 
 > Demo: the included "leaky" notebook reports **100% accuracy**. LeakLens finds 10 problems and shows the honest accuracy is about **73%**.
@@ -55,6 +66,8 @@ The notebook shows great accuracy, but the model fails on real data.
 | 13 | Same customer / patient / user in train and test (group leakage) | Data | Medium |
 | 14 | Row-ID columns used as features | Data | Low |
 | 15 | Column names that suggest "recorded after the outcome" | Data | Low |
+| 15b | Random split that ignores a group column, pinned to the split line with its score cost | Code + data | Medium |
+| 15c | Near-duplicate rows across train and test, with an honest re-score | Data | High / Medium |
 | 16 | Feature name contains the target's name (e.g. `price_per_sqft` for `price`) | Data | Medium |
 | 17 | A standard model is "too good to be true" (permutation importance shows what it relies on) | Data | Medium |
 | + | Anything else the AI reviewer finds (look-ahead features, tuning on test, ...) | AI | any |

@@ -8,5 +8,5 @@ mistakes inflate the score, and explains each problem with a suggested fix.
 from .models import Finding, Severity
 from .analyzer import analyze_project, AnalysisResult
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = ["Finding", "Severity", "analyze_project", "AnalysisResult", "__version__"]
