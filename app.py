@@ -15,9 +15,11 @@ import streamlit.components.v1 as components
 
 from gauge import gauge_html
 from leaklens import __version__
-from leaklens.analyzer import ai_inputs, analyze_project, attach_ai_review, read_dataset
+from leaklens.analyzer import ai_inputs, analyze_project, attach_ai_review, audit_context, read_dataset
+from leaklens.fetch import FetchError, fetch
+from leaklens.notebook_export import code_to_ipynb
 from leaklens.code_checks import run_code_checks
-from leaklens.llm_reviewer import PROVIDERS, best_model, default_key, list_models, run_ai_review
+from leaklens.llm_reviewer import PROVIDERS, best_model, chat_reply, default_key, list_models, run_ai_review
 from leaklens.models import Severity
 from leaklens.notebook_parser import parse_notebook_bytes
 
@@ -109,6 +111,11 @@ button:focus-visible {{ outline:2px solid {ACCENT} !important; outline-offset:2p
 .ll-bar-row .v {{ font-weight:700; text-align:right; }}
 .ll-bars .h {{ font-weight:700; margin-bottom:6px; }}
 
+.ll-issue {{ background:{SURFACE}; border:1px solid {LINE}; border-left:4px solid; border-radius:12px; padding:12px 16px;
+    margin-bottom:10px; color:#C3CEDB; font-size:0.95rem; line-height:1.55; }}
+.ll-issue b {{ color:{TEXT}; }}
+[data-testid="stChatMessage"] {{ background:{SURFACE}; border:1px solid {LINE}; border-radius:12px; }}
+
 /* findings */
 [class*="st-key-finding_"] {{ background:{SURFACE}; border:1px solid {LINE}; border-left-width:4px;
     border-radius:12px; padding:18px 20px 6px; margin-bottom:12px; }}
@@ -162,6 +169,9 @@ def plot_style(fig: go.Figure, height: int) -> go.Figure:
         height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family=FONT, color=TEXT, size=13), margin=dict(l=10, r=30, t=10, b=10),
         legend=dict(orientation="h", y=1.08, x=0, bgcolor="rgba(0,0,0,0)"))
+    if fig.layout.title.text:
+        fig.update_layout(margin=dict(t=48), title=dict(x=0, xanchor="left", font=dict(size=14, color=TEXT)),
+                          legend=dict(y=1.0, yanchor="bottom"))
     fig.update_xaxes(gridcolor=LINE, zerolinecolor=LINE, color=MUTED)
     fig.update_yaxes(gridcolor=LINE, zerolinecolor=LINE, color=MUTED)
     return fig
@@ -200,7 +210,13 @@ with bar_r:
                     st.caption("Could not load the model list. Check the key and your internet connection.")
             use_ai = st.toggle("Use AI review", value=bool(api_key))
             st.divider()
-            run_impact = st.toggle("Measure score inflation (impact test)", value=True)
+            run_impact = st.toggle("Measure score inflation and run model checks", value=True)
+            st.divider()
+            st.markdown("**Kaggle links** (optional)")
+            st.caption("Only needed to load notebooks or datasets from kaggle.com. Create a token under "
+                       "Kaggle > Settings > API.")
+            kaggle_user = st.text_input("Kaggle username", key="kg_user")
+            kaggle_key = st.text_input("Kaggle API key", type="password", key="kg_key")
 ai_on = bool(use_ai and api_key)
 with s1:
     dot = SAFE if ai_on else MUTED
@@ -227,6 +243,25 @@ has_input = bool(st.session_state.get("nb_up") or st.session_state.get("data_up"
 def upload_widgets():
     nb = st.file_uploader("Notebook (.ipynb) or Python script (.py)", type=["ipynb", "py"], key="nb_up")
     data = st.file_uploader("Dataset used by the notebook", type=["csv", "xlsx", "xls", "parquet", "json"], key="data_up")
+    with st.expander("Or load from a link (GitHub or Kaggle)"):
+        nb_url = st.text_input("Notebook link", placeholder="https://github.com/<user>/<repo>/blob/main/model.ipynb",
+                               key="nb_url")
+        data_url = st.text_input("Dataset link (optional)", placeholder="https://github.com/.../data.csv  or  "
+                                 "https://www.kaggle.com/datasets/<owner>/<name>", key="data_url")
+        if st.button("Load from links", width="stretch", disabled=not (nb_url or data_url)):
+            loaded = {"nb": None, "data": None}
+            try:
+                with st.spinner("Downloading..."):
+                    if nb_url:
+                        loaded["nb"] = fetch(nb_url, "notebook", kaggle_user, kaggle_key)
+                    if data_url:
+                        loaded["data"] = fetch(data_url, "dataset", kaggle_user, kaggle_key)
+            except FetchError as exc:
+                st.error(str(exc))
+            else:
+                st.session_state["demo"] = loaded
+                st.session_state.pop("result", None)
+                st.rerun()
     st.caption("No files at hand? Open a sample project:")
     b1, b2 = st.columns(2)
     if b1.button("Leaky sample (100% accuracy)", width="stretch"):
@@ -262,7 +297,7 @@ if not has_input:
 else:
     with st.expander("Change files", expanded=False):
         nb_file, data_file = upload_widgets()
-        if "demo" in st.session_state and st.button("Close sample project"):
+        if "demo" in st.session_state and st.button("Close loaded project"):
             st.session_state.pop("demo", None)
             st.session_state.pop("result", None)
             st.rerun()
@@ -273,8 +308,10 @@ if nb_file is not None:
 if data_file is not None:
     data_name, data_bytes = data_file.name, data_file.getvalue()
 if nb_bytes is None and data_bytes is None and "demo" in st.session_state:
-    nb_name, nb_bytes = st.session_state["demo"]["nb"]
-    data_name, data_bytes = st.session_state["demo"]["data"]
+    if st.session_state["demo"].get("nb"):
+        nb_name, nb_bytes = st.session_state["demo"]["nb"]
+    if st.session_state["demo"].get("data"):
+        data_name, data_bytes = st.session_state["demo"]["data"]
 
 if nb_bytes is None and data_bytes is None:
     st.stop()
@@ -320,7 +357,8 @@ with c_go:
     run = st.button("Run leakage audit", type="primary", width="stretch")
 
 if run:
-    with st.spinner("Reading the code and testing every column..."):
+    st.session_state["chat"] = []
+    with st.spinner("Reading the code, testing every column and running model checks..."):
         result = analyze_project(nb_bytes or b"", nb_name or "", df, data_name or "", target, run_impact)
         if target and target == guess:
             result.target_source = "found in the notebook code"
@@ -378,7 +416,9 @@ with st.container(key="summary_panel"):
 
 st.write("")
 active = result.active_findings()
-tabs = st.tabs([f"Findings ({len(active)})", "Score inflation", "Notebook", "Columns", "Fixed code", "Report"])
+tabs = st.tabs([f"Findings ({len(active)})", "Score inflation", "Data health", "Drift", "Fairness", "Model check",
+                "Notebook", "Columns", "Fixed code", "Ask AI", "Report"])
+ins = result.insights or {}
 
 # ---- findings ------------------------------------------------------------
 with tabs[0]:
@@ -453,8 +493,208 @@ with tabs[1]:
                     f'Duplicate rows removed: {imp["duplicates_removed"]}. Rows used: {imp["rows_used"]:,}.</div>',
                     unsafe_allow_html=True)
 
-# ---- notebook view ---------------------------------------------------------
+def _no_data(msg="Add a dataset and keep <b>Measure score inflation and run model checks</b> on in AI settings."):
+    st.markdown(f'<div class="ll-empty">{msg}</div>', unsafe_allow_html=True)
+
+
+def _err(section):
+    st.warning(f"This check could not run on your data: {section['error']}")
+
+
+def _note_card(level: str, title: str, body: str):
+    col = SEV_COLOR["Medium"] if level == "Warning" else ACCENT if level == "Info" else SEV_COLOR["High"]
+    st.markdown(f'<div class="ll-issue" style="border-left-color:{col}"><span class="ll-pill" style="background:{col}">'
+                f'{esc(level)}</span> <b>{md_inline(title)}</b><div>{md_inline(body)}</div></div>',
+                unsafe_allow_html=True)
+
+
+def _big(value: str, label: str, color: str):
+    st.markdown(f'<div class="ll-stat"><div class="n" style="color:{color}">{value}</div>'
+                f'<div class="l">{label}</div></div>', unsafe_allow_html=True)
+
+
+# ---- data health -----------------------------------------------------------
 with tabs[2]:
+    h = ins.get("health")
+    if not h:
+        _no_data()
+    elif "error" in h:
+        _err(h)
+    else:
+        hs = h["score"]
+        hcol = SAFE if hs >= 85 else SEV_COLOR["Medium"] if hs >= 60 else SEV_COLOR["High"]
+        a1, a2, a3 = st.columns([1, 1, 2.2])
+        with a1:
+            _big(f"{hs}", "data health / 100", hcol)
+        with a2:
+            warn = sum(1 for i in h["issues"] if i["level"] == "Warning")
+            _big(f"{warn} / {len(h['issues'])}", "warnings / all notes", SEV_COLOR["Medium"] if warn else SAFE)
+        with a3:
+            st.markdown('<div class="ll-summary">Data quality problems are not leakage, but they make every score less '
+                        'reliable. This checks missing values, constant columns, numbers stored as text, extreme '
+                        'outliers and class imbalance.</div>', unsafe_allow_html=True)
+        st.write("")
+        if not h["issues"]:
+            st.markdown(f'<div class="ll-empty"><b style="color:{SAFE}">No data quality problems found.</b></div>',
+                        unsafe_allow_html=True)
+        for i in h["issues"]:
+            _note_card(i["level"], i["title"], i["detail"])
+        if h.get("class_balance"):
+            cb = h["class_balance"]
+            fig = go.Figure(go.Bar(x=[v * 100 for v in cb.values()], y=[f"class {k}" for k in cb], orientation="h",
+                                   marker_color=ACCENT, text=[f"{v:.1%}" for v in cb.values()], textposition="outside"))
+            fig.update_layout(xaxis_title="share of rows (%)", title="Class balance of the target")
+            st.plotly_chart(plot_style(fig, 80 + 45 * len(cb)), width="stretch", config={"displayModeBar": False})
+        with st.expander("Column-by-column table"):
+            st.dataframe(pd.DataFrame(h["columns"]), width="stretch", hide_index=True)
+
+# ---- drift -------------------------------------------------------------------
+with tabs[3]:
+    d = ins.get("drift")
+    if not d:
+        _no_data()
+    elif "error" in d:
+        _err(d)
+    elif d.get("auc") is None:
+        _no_data(d.get("note", "Not enough data to check drift."))
+    else:
+        dcol = SEV_COLOR["High"] if d["level"] == "strong" else SEV_COLOR["Medium"] if d["level"] == "moderate" else SAFE
+        b1, b2 = st.columns([1, 3.2])
+        with b1:
+            _big(f"{d['auc']:.2f}", "drift AUC (0.5 = none)", dcol)
+        with b2:
+            msg = {"none": "The newest rows look like the older ones, so a model trained on the past should still fit the future.",
+                   "moderate": "The newest rows are somewhat different from the older ones. Expect real-world performance to be lower "
+                               "than a random split suggests; prefer a time-based split.",
+                   "strong": "The newest rows are very different from the older ones. A random train/test split will give an "
+                             "over-optimistic score; test on the newest data and consider retraining often."}[d["level"]]
+            st.markdown(f'<div class="ll-verdict" style="color:{dcol};font-size:1.3rem">{"No" if d["level"] == "none" else d["level"].capitalize()} drift</div>'
+                        f'<div class="ll-summary">LeakLens split the rows by {md_inline(d["by"])} into the oldest 80% and the '
+                        f'newest 20%, then trained a model to tell them apart (adversarial validation). {msg}</div>',
+                        unsafe_allow_html=True)
+        if d.get("top"):
+            top = d["top"][::-1]
+            fig = go.Figure(go.Bar(x=[t["importance"] for t in top], y=[t["column"] for t in top], orientation="h",
+                                   marker_color=dcol, text=[f"{t['importance']:.2f}" for t in top], textposition="outside"))
+            fig.update_layout(xaxis_title="how much each column changed between old and new rows", title="Columns that changed most")
+            st.plotly_chart(plot_style(fig, 320), width="stretch", config={"displayModeBar": False})
+            rows = []
+            for t in d["top"]:
+                if "old_mean" in t:
+                    rows.append({"column": t["column"], "older rows": f"mean {t['old_mean']:,.2f}", "newest rows": f"mean {t['new_mean']:,.2f}"})
+                else:
+                    rows.append({"column": t["column"], "older rows": f"most common: {t['old_top']}", "newest rows": f"most common: {t['new_top']}"})
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+        ts = d.get("target_shift")
+        if ts and "class" in ts:
+            st.markdown(f'<div class="ll-meta">Target: class <code>{esc(ts["class"])}</code> is {ts["old"]:.1%} of older rows '
+                        f'and {ts["new"]:.1%} of the newest rows.</div>', unsafe_allow_html=True)
+        elif ts:
+            st.markdown(f'<div class="ll-meta">Target: average {ts["old"]:,.2f} in older rows, {ts["new"]:,.2f} in the newest rows.</div>',
+                        unsafe_allow_html=True)
+
+# ---- fairness ----------------------------------------------------------------
+with tabs[4]:
+    f = ins.get("fairness")
+    if not f:
+        _no_data()
+    elif "error" in f:
+        _err(f)
+    elif not f.get("columns"):
+        _no_data(esc(f.get("note", "No sensitive columns found.")) + " Fairness is checked automatically when the data has "
+                 "columns such as gender, age, race, religion or marital status.")
+    else:
+        st.markdown('<div class="ll-summary">LeakLens looked at how the leak-free model treats each group in the test data. '
+                    'A difference is a signal to investigate, not proof of unfairness: it can be justified (for example, age '
+                    'genuinely affects health risk) or it can mean the model is biased.</div>', unsafe_allow_html=True)
+        for c in f["columns"]:
+            st.markdown(f'<div class="ll-cell-h" style="font-size:1.1rem">{esc(c["column"])}</div>', unsafe_allow_html=True)
+            for fl in c["flags"]:
+                _note_card("Warning", "Possible bias", fl)
+            if not c["flags"]:
+                st.markdown(f'<div class="ll-meta" style="color:{SAFE}">No large differences between groups.</div>',
+                            unsafe_allow_html=True)
+            g = c["groups"]
+            names = [f"{x['group']} (n={x['n']})" for x in g]
+            if f.get("task") == "classification":
+                fig = go.Figure([
+                    go.Bar(name=f"predicted '{f.get('positive')}' rate", x=names, y=[x["selection_rate"] for x in g],
+                           marker_color=SEV_COLOR["Medium"], text=[f"{x['selection_rate']:.0%}" for x in g], textposition="outside"),
+                    go.Bar(name="accuracy", x=names, y=[x["accuracy"] for x in g], marker_color=ACCENT,
+                           text=[f"{x['accuracy']:.0%}" for x in g], textposition="outside")])
+                fig.update_layout(barmode="group", yaxis_range=[0, 1.15], yaxis_tickformat=".0%")
+            else:
+                fig = go.Figure(go.Bar(x=names, y=[x["mae"] for x in g], marker_color=ACCENT,
+                                       text=[f"{x['mae']:,.1f}" for x in g], textposition="outside"))
+                fig.update_layout(yaxis_title="average error")
+            st.plotly_chart(plot_style(fig, 330), width="stretch", config={"displayModeBar": False})
+
+# ---- model check -------------------------------------------------------------
+with tabs[5]:
+    o, e = ins.get("overfitting"), ins.get("explain")
+    if not o and not e:
+        _no_data()
+    if o:
+        if "error" in o:
+            _err(o)
+        else:
+            ocol = SEV_COLOR["High"] if o["level"] == "high" else SEV_COLOR["Medium"] if o["level"] == "moderate" else SAFE
+            st.markdown(f'<div class="ll-verdict" style="color:{ocol};font-size:1.3rem">{o["level"].capitalize()} overfitting</div>'
+                        f'<div class="ll-summary">A regularised reference model trained on the leak-free data scores '
+                        f'{o["metric"]} {o["train"]:.3f} on its training rows and {o["test"]:.3f} on unseen test rows '
+                        f'(gap {o["gap"]:+.3f}). A big gap means the model memorises instead of learning patterns.</div>',
+                        unsafe_allow_html=True)
+            c1, c2 = st.columns([1, 2])
+            with c1:
+                fig = go.Figure(go.Bar(x=["training", "test"], y=[o["train"], o["test"]], marker_color=[ACCENT, ocol],
+                                       text=[f"{o['train']:.3f}", f"{o['test']:.3f}"], textposition="outside"))
+                fig.update_layout(yaxis_range=[min(0, o["test"]) if o["metric"] == "R²" else 0, 1.12], title=o["metric"])
+                st.plotly_chart(plot_style(fig, 320), width="stretch", config={"displayModeBar": False})
+            with c2:
+                cv = o.get("curve")
+                if cv:
+                    fig = go.Figure([
+                        go.Scatter(x=cv["sizes"], y=cv["train"], name="training score", mode="lines+markers", line=dict(color=ACCENT)),
+                        go.Scatter(x=cv["sizes"], y=cv["valid"], name="validation score", mode="lines+markers", line=dict(color=SAFE))])
+                    fig.update_layout(title="Learning curve: does more data help?", xaxis_title="training rows",
+                                      yaxis_title=o["metric"])
+                    st.plotly_chart(plot_style(fig, 320), width="stretch", config={"displayModeBar": False})
+                    still_rising = len(cv["valid"]) > 1 and cv["valid"][-1] - cv["valid"][-2] > 0.01
+                    st.markdown(f'<div class="ll-meta">{"The validation curve is still rising, so more data would probably help." if still_rising else "The validation curve has flattened, so more rows alone will not help much; better features would."}</div>',
+                                unsafe_allow_html=True)
+    if e:
+        st.markdown('<hr class="ll-rule">', unsafe_allow_html=True)
+        if "error" in e:
+            _err(e)
+        else:
+            st.markdown(f'<div class="ll-verdict" style="font-size:1.3rem">What drives the predictions</div>'
+                        f'<div class="ll-summary">{esc(e["method"])} on the leak-free model. Longer bars mean the feature '
+                        f'changes predictions more. If a feature you would not know at prediction time is near the top, '
+                        f'check it for leakage.</div>', unsafe_allow_html=True)
+            feats = e["features"][::-1]
+            fig = go.Figure(go.Bar(x=[x["mean_abs"] for x in feats], y=[x["feature"] for x in feats], orientation="h",
+                                   marker_color=ACCENT, text=[f"{x['mean_abs']:.3f}" for x in feats], textposition="outside"))
+            fig.update_layout(xaxis_title="average impact on the prediction (mean |SHAP|)")
+            st.plotly_chart(plot_style(fig, max(300, 30 * len(feats))), width="stretch", config={"displayModeBar": False})
+            if e.get("points"):
+                import numpy as _np
+                fig = go.Figure()
+                pts = e["points"][::-1]
+                for k, ptn in enumerate(pts):
+                    jitter = _np.random.default_rng(k).uniform(-0.28, 0.28, len(ptn["shap"]))
+                    fig.add_trace(go.Scatter(x=ptn["shap"], y=k + jitter, mode="markers", name=ptn["feature"],
+                                               marker=dict(size=5, color=ptn["value"], colorscale=[[0, "#3E8EDE"], [1, SEV_COLOR["High"]]],
+                                                           cmin=0, cmax=1, showscale=(k == 0), opacity=0.75,
+                                                           colorbar=dict(title="feature value", tickvals=[0, 1], ticktext=["low", "high"]))))
+                fig.update_layout(showlegend=False, xaxis_title="SHAP value (pushes prediction down ← → up)",
+                                  title="How each value pushes the prediction")
+                fig.update_yaxes(tickvals=list(range(len(pts))), ticktext=[p["feature"] for p in pts])
+                fig.add_vline(x=0, line_color=LINE)
+                st.plotly_chart(plot_style(fig, 60 + 45 * len(pts)), width="stretch", config={"displayModeBar": False})
+            if e.get("note"):
+                st.markdown(f'<div class="ll-meta">{esc(e["note"])}</div>', unsafe_allow_html=True)
+# ---- notebook view ---------------------------------------------------------
+with tabs[6]:
     if not result.cells:
         st.markdown('<div class="ll-empty">Upload a notebook to see its cells with problem lines marked.</div>',
                     unsafe_allow_html=True)
@@ -476,7 +716,7 @@ with tabs[2]:
             st.code(c.original, language="python", line_numbers=True)
 
 # ---- columns -------------------------------------------------------------
-with tabs[3]:
+with tabs[7]:
     prof = result.profile
     if prof is None:
         st.markdown('<div class="ll-empty">Add a dataset to see how strongly each column predicts the target.</div>',
@@ -502,20 +742,62 @@ with tabs[3]:
                          f'<div class="l">{label}</div></div>', unsafe_allow_html=True)
 
 # ---- fixed code ------------------------------------------------------------
-with tabs[4]:
+with tabs[8]:
     if result.ai and result.ai.ok and result.ai.fixed_code:
         st.markdown(f'<div class="ll-meta">Rewritten by {esc(result.ai.model)} ({esc(result.ai.provider)}). '
                     'Read it through before you use it.</div>', unsafe_allow_html=True)
         st.code(result.ai.fixed_code, language="python", line_numbers=True)
-        st.download_button("Download fixed code (.py)", result.ai.fixed_code,
-                           file_name="leaklens_fixed_code.py", mime="text/x-python")
+        stem_fix = Path(result.notebook_name or "notebook").stem
+        f1, f2 = st.columns(2)
+        f1.download_button("Download fixed notebook (.ipynb)",
+                           code_to_ipynb(result.ai.fixed_code, f"{stem_fix} (leak-free)", result.notebook_name),
+                           file_name=f"{stem_fix}_leakfree.ipynb", mime="application/x-ipynb+json", width="stretch")
+        f2.download_button("Download fixed code (.py)", result.ai.fixed_code,
+                           file_name=f"{stem_fix}_leakfree.py", mime="text/x-python", width="stretch")
     else:
         st.markdown('<div class="ll-empty">Turn on the AI reviewer in <b>AI settings</b> (top right) to get a '
                     'complete corrected version of the notebook. Each finding already includes its own corrected '
                     'code.</div>', unsafe_allow_html=True)
 
+# ---- ask AI ------------------------------------------------------------------
+with tabs[9]:
+    if not ai_on:
+        st.markdown('<div class="ll-empty">Add an API key in <b>AI settings</b> (top right) to chat with the AI about '
+                    'this audit, for example "Which leak should I fix first?" or "Write the corrected split for me".</div>',
+                    unsafe_allow_html=True)
+    else:
+        history = st.session_state.setdefault("chat", [])
+        st.markdown('<div class="ll-summary">Ask anything about this audit. The AI sees your code, the dataset summary, '
+                    'every finding and the model checks.</div>', unsafe_allow_html=True)
+        sugg = ["Which problem should I fix first?", "Explain the biggest leak in simple words",
+                "Write the corrected train/test split and pipeline", "What do the drift and fairness results mean?"]
+        picked = None
+        cols_s = st.columns(len(sugg))
+        for col_s, q in zip(cols_s, sugg):
+            if col_s.button(q, key=f"sugg_{q}", width="stretch"):
+                picked = q
+        box = st.container()
+        typed = st.chat_input("Ask about your audit...", key="chat_q")
+        question = typed or picked
+        if question:
+            history.append({"role": "user", "content": question})
+            with st.spinner("Thinking..."):
+                ok, answer = chat_reply(provider, api_key, model_name, audit_context(result, df), history)
+            if ok:
+                history.append({"role": "assistant", "content": answer})
+            else:
+                history.pop()
+                st.warning(answer)
+        with box:
+            for m in history:
+                with st.chat_message(m["role"], avatar="🔍" if m["role"] == "assistant" else None):
+                    st.markdown(m["content"])
+        if history and st.button("Clear chat"):
+            st.session_state["chat"] = []
+            st.rerun()
+
 # ---- report ----------------------------------------------------------------
-with tabs[5]:
+with tabs[10]:
     stem = Path(result.notebook_name or "dataset").stem
     d1, d2 = st.columns(2)
     d1.download_button("Download report (HTML)", result.to_html(), file_name=f"leaklens_report_{stem}.html",

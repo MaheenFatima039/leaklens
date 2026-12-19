@@ -29,6 +29,7 @@ class AnalysisResult:
     impact: Optional[dict]
     ai: Optional[AIReview] = None
     resolved: list[Finding] = field(default_factory=list)   # data issues the notebook already handles
+    insights: dict = field(default_factory=dict)            # data health, drift, fairness, overfitting, explain
     notebook_name: str = ""
     dataset_name: str = ""
     created: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
@@ -115,6 +116,7 @@ class AnalysisResult:
                 lines += [f"**Evidence:** `{f.evidence}`", ""]
             if f.fix_code:
                 lines += ["```python", f.fix_code, "```", ""]
+        lines += insights_markdown(self.insights)
         if self.ai and self.ai.ok and self.ai.fixed_code:
             lines += ["## AI-corrected code", "", "```python", self.ai.fixed_code, "```", ""]
         return "\n".join(lines)
@@ -202,9 +204,14 @@ def analyze_project(notebook_bytes: bytes, notebook_name: str,
                 impact = {"naive": {}, "clean": {}, "error": str(exc), "dropped_columns": [],
                           "duplicates_removed": 0, "split": ""}
 
+    insights = {}
+    if df is not None and target and target in df.columns and run_impact:
+        from .insights import run_insights
+        insights = run_insights(df, target, prof, impact)
+
     findings = sorted(code_findings + data_findings, key=lambda f: (f.severity.rank, f.category))
     return AnalysisResult(findings=findings, cells=cells, target=target, target_source=target_source,
-                          code_ctx=ctx, profile=prof, impact=impact, resolved=resolved,
+                          code_ctx=ctx, profile=prof, impact=impact, resolved=resolved, insights=insights,
                           notebook_name=notebook_name, dataset_name=dataset_name)
 
 
@@ -257,3 +264,55 @@ def ai_inputs(result: AnalysisResult, df: Optional[pd.DataFrame]) -> tuple[str, 
     nb_text = notebook_as_text(result.cells) if result.cells else "(no notebook uploaded)"
     ds = dataset_summary(df, result.profile, result.target) if df is not None else "(no dataset uploaded)"
     return nb_text, ds
+
+
+def insights_markdown(ins: dict) -> list[str]:
+    """Report sections for the model checks."""
+    if not ins:
+        return []
+    out = ["## Model checks", ""]
+    h = ins.get("health") or {}
+    if "score" in h:
+        out += [f"### Data health: {h['score']}/100", ""]
+        out += [f"- **{i['level']}:** {i['title']}. {i['detail']}" for i in h["issues"]] or ["- No data quality issues found."]
+        out.append("")
+    d = ins.get("drift") or {}
+    if d.get("auc") is not None:
+        out += [f"### Drift (old vs new rows by {d['by']})", "",
+                f"A model separates older from newer rows with ROC AUC = {d['auc']:.3f} ({d['level']} drift). "
+                f"Most-changed columns: {', '.join(t['column'] for t in d['top'][:3])}.", ""]
+    f = ins.get("fairness") or {}
+    if f.get("columns"):
+        out += ["### Fairness", ""]
+        for c in f["columns"]:
+            out.append(f"- **{c['column']}**: " + (" ".join(c["flags"]) if c["flags"] else "no large differences between groups."))
+        out.append("")
+    elif f.get("note"):
+        out += ["### Fairness", "", f["note"], ""]
+    o = ins.get("overfitting") or {}
+    if "train" in o:
+        out += ["### Overfitting (reference model)", "",
+                f"{o['metric']}: training {o['train']:.3f}, test {o['test']:.3f}, gap {o['gap']:.3f} ({o['level']}).", ""]
+    e = ins.get("explain") or {}
+    if e.get("features"):
+        out += [f"### What drives the predictions ({e['method']})", ""]
+        out += [f"{k + 1}. `{x['feature']}` ({x['mean_abs']:.3f})" for k, x in enumerate(e["features"][:8])]
+        out.append("")
+    return out
+
+
+def audit_context(result: "AnalysisResult", df: Optional[pd.DataFrame]) -> str:
+    """Everything the chat assistant needs to know about this audit, as text."""
+    nb_text, ds = ai_inputs(result, df)
+    parts = [f"Notebook: {result.notebook_name}  Dataset: {result.dataset_name}  Target: {result.target}",
+             f"Leakage risk: {result.risk_score}/100 ({result.verdict})", "", "FINDINGS:"]
+    for f in result.active_findings():
+        parts.append(f"- [{f.severity.value}] {f.title} ({f.location or f.category}). {f.explanation} Fix: {f.fix}")
+    if result.resolved:
+        parts.append("Already handled by the notebook: " + "; ".join(f.title for f in result.resolved))
+    if result.impact and result.impact.get("naive"):
+        parts.append(f"Impact test: careless {result.impact['naive']} vs leaks removed {result.impact['clean']} "
+                     f"({result.impact['split']}).")
+    parts += [""] + insights_markdown(result.insights)
+    parts += ["", "DATASET SUMMARY:", ds, "", "NOTEBOOK CODE:", nb_text[:14000]]
+    return "\n".join(parts)

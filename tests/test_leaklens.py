@@ -286,3 +286,87 @@ def test_ai_duplicates_of_rule_findings_are_dropped():
                   cell=10, line=1, source="llm")
     attach_ai_review(res, AIReview(ok=True, additional=[dup1, dup2, new]))
     assert len(res.findings) == before + 1 and res.findings[-1].title.startswith("Hyper")
+
+
+# ----------------------------------------------------------------- model checks (insights)
+@pytest.mark.skipif(not (DEMO / "loan_data.csv").exists(), reason="demo data not generated")
+def test_insights_on_demo():
+    df = pd.read_csv(DEMO / "loan_data.csv")
+    res = analyze_project((DEMO / "1_leaky_loan_model.ipynb").read_bytes(), "leaky.ipynb", df)
+    ins = res.insights
+    assert 0 <= ins["health"]["score"] <= 100
+    assert any("recovery_amount" in i["title"] for i in ins["health"]["issues"])
+    assert 0.0 <= ins["drift"]["auc"] <= 1.0 and ins["drift"]["by"] == "`application_date`"
+    assert [c["column"] for c in ins["fairness"]["columns"]] == ["age"]
+    assert {"train", "test", "gap", "curve"} <= set(ins["overfitting"])
+    assert ins["explain"]["features"][0]["feature"] == "credit_score"
+    assert "## Model checks" in res.to_markdown()
+    assert res.risk_score == 100          # model checks never change the leakage score
+
+
+def test_data_health_detects_quality_problems():
+    from leaklens.data_checks import run_data_checks
+    from leaklens.insights import data_health
+    rng = np.random.default_rng(0)
+    n = 1000
+    df = pd.DataFrame({"x": rng.normal(size=n), "const": 1,
+                       "price_txt": [str(v) for v in rng.integers(1, 99, n)],
+                       "y": (rng.uniform(size=n) < 0.05).astype(int)})
+    df.loc[:30, "price_txt"] = "n/a"
+    _, prof = run_data_checks(df, "y")
+    titles = " | ".join(i["title"] for i in data_health(df, "y", prof)["issues"])
+    assert "only one value" in titles and "numbers stored as text" in titles and "heavily imbalanced" in titles
+
+
+def test_drift_detects_changing_data():
+    from leaklens.data_checks import run_data_checks
+    from leaklens.insights import drift_check
+    rng = np.random.default_rng(1)
+    n = 2000
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    df = pd.DataFrame({"date": dates.strftime("%Y-%m-%d"), "x": np.r_[rng.normal(0, 1, 1600), rng.normal(3, 1, 400)],
+                       "z": rng.normal(size=n), "y": rng.integers(0, 2, n)})
+    _, prof = run_data_checks(df, "y")
+    d = drift_check(df, "y", prof)
+    assert d["auc"] > 0.9 and d["level"] == "strong" and d["top"][0]["column"] == "x"
+
+
+# ----------------------------------------------------------------- fixed notebook, links, chat
+def test_fixed_code_becomes_valid_notebook():
+    import json
+    import nbformat
+    from leaklens.notebook_export import code_to_ipynb
+    code = ("import pandas as pd\n\n# ---------\n# Fix 1: drop duplicates\n# ---------\ndf = pd.read_csv('d.csv')\n"
+            "df = df.drop_duplicates()\n\n\n# Fix 2: split first\nX_train, X_test = 1, 2\n")
+    nb = nbformat.reads(code_to_ipynb(code, "t").decode(), as_version=4)
+    nbformat.validate(nb)
+    code_cells = [c for c in nb.cells if c.cell_type == "code"]
+    assert len(code_cells) >= 3 and "drop_duplicates" in "".join(c.source for c in code_cells)
+
+
+def test_fetch_only_allows_known_hosts(monkeypatch):
+    from leaklens import fetch as F
+    for bad in ("http://169.254.169.254/latest", "https://example.com/a.csv", "file:///etc/passwd"):
+        with pytest.raises(F.FetchError):
+            F.fetch(bad, "dataset")
+    seen = {}
+
+    class R:
+        def iter_content(self, n):
+            yield b"a,b\n1,2\n"
+
+    monkeypatch.setattr(F, "_get", lambda url, auth=None: seen.setdefault("url", url) and R())
+    name, data = F.fetch("https://github.com/u/r/blob/main/data/x.csv", "dataset")
+    assert seen["url"] == "https://raw.githubusercontent.com/u/r/main/data/x.csv" and name == "x.csv"
+    with pytest.raises(F.FetchError):
+        F.fetch("https://www.kaggle.com/code/someone/nb", "notebook", "", "")
+
+
+def test_chat_reply(monkeypatch):
+    from leaklens import llm_reviewer
+    monkeypatch.setattr(llm_reviewer, "_chat_call", lambda *a, **k: "  Fix the scaler first.  ")
+    ok, text = llm_reviewer.chat_reply("Groq (free tier)", "key", "m", "context",
+                                       [{"role": "user", "content": "What first?"}])
+    assert ok and text == "Fix the scaler first."
+    ok, text = llm_reviewer.chat_reply("Groq (free tier)", "", "m", "context", [])
+    assert not ok and "API key" in text

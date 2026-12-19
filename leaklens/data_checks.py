@@ -357,7 +357,7 @@ def _evaluate(task, X_tr, X_te, y_tr, y_te, return_model: bool = False):
     else:
         out["R²"] = r2_score(y_te, pred)
     if return_model:
-        return out, model, X_te2
+        return out, model, X_te2, X_tr2
     return out
 
 
@@ -395,7 +395,7 @@ def impact_test(df: pd.DataFrame, target: str, prof: DataProfile, findings: list
     X = data.drop(columns=[target])
     strat = y_all if task == "classification" and y_all.value_counts().min() >= 2 else None
     X_tr, X_te, y_tr, y_te = train_test_split(X, y_all, test_size=0.2, random_state=42, stratify=strat)
-    naive, naive_model, X_te_enc = _evaluate(task, X_tr, X_te, y_tr, y_te, return_model=True)
+    naive, naive_model, X_te_enc, _ = _evaluate(task, X_tr, X_te, y_tr, y_te, return_model=True)
     leaky_cols = {c for f in findings
                   if f.check_id in ("near_copy_of_target", "missingness_leak", "target_name_in_feature")
                   and f.severity in (Severity.HIGH, Severity.MEDIUM) for c in f.columns}
@@ -436,10 +436,14 @@ def impact_test(df: pd.DataFrame, target: str, prof: DataProfile, findings: list
     feat = [c for c in clean_df.columns if c != target and c not in drop and c not in prof.date_columns]
     ytr = tr[target].astype(str) if task == "classification" else tr[target].astype(float)
     yte = te[target].astype(str) if task == "classification" else te[target].astype(float)
+    clean_model = None
     if not feat or ytr.nunique() < 2 and task == "classification":
         clean = {}
     else:
-        clean = _evaluate(task, tr[feat], te[feat], ytr, yte)
+        clean, model, X_te_c, X_tr_c = _evaluate(task, tr[feat], te[feat], ytr, yte, return_model=True)
+        # kept for the model checks (fairness, overfitting, explanations); not part of the report
+        clean_model = {"model": model, "X_tr": X_tr_c, "X_te": X_te_c, "y_tr": ytr, "y_te": yte,
+                       "test_rows": te, "train_rows": tr, "features": feat, "task": task}
 
     return {
         "naive": naive, "clean": clean,
@@ -449,6 +453,7 @@ def impact_test(df: pd.DataFrame, target: str, prof: DataProfile, findings: list
         "rows_used": int(len(data)),
         "too_good": bool(too_good), "main_metric": main_metric,
         "suspects": suspects,
+        "_clean_model": clean_model,
     }
 
 

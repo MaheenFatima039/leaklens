@@ -12,6 +12,20 @@ You upload a Jupyter notebook and its dataset. LeakLens:
 4. **Explains everything in simple words** and gives corrected code for every problem.
 5. **(Optional) AI reviewer:** an LLM double-checks every finding, looks for leaks the rules cannot see, and rewrites the notebook correctly.
 
+### New in v1.1: model checks and AI tools
+
+| Tab | What it tells you |
+|---|---|
+| **Data health** | A 0-100 score for missing values, constant columns, numbers stored as text, extreme outliers and class imbalance |
+| **Drift** | Adversarial validation: a model tries to tell the oldest 80% of rows from the newest 20%. If it can, the future looks different from the past |
+| **Fairness** | Finds sensitive columns (gender, age, race, religion, marital status ...) and compares the model's prediction rate and accuracy per group, using the four-fifths rule |
+| **Model check** | Training vs test score of a regularised reference model (overfitting), a learning curve (would more data help?) and SHAP explanations of what drives the predictions |
+| **Ask AI** | Chat with the AI about your audit: "Which leak should I fix first?", "Write the corrected pipeline" |
+| **Fixed code** | Download the AI-corrected notebook as a ready-to-run **.ipynb** (or .py) |
+| **Load from a link** | Audit a notebook and dataset straight from GitHub, or from Kaggle with a Kaggle API key |
+
+Fairness, overfitting and SHAP all run on the **leak-free** model from the impact test, so they describe an honest model. They never change the leakage risk score.
+
 > Demo: the included "leaky" notebook reports **100% accuracy**. LeakLens finds 10 problems and shows the honest accuracy is about **73%**.
 
 ---
@@ -81,10 +95,15 @@ streamlit run app.py
 
 Then click **Leaky sample** and **Run leakage audit**, or upload your own notebook and CSV.
 
-### Turn on the AI reviewer (optional)
+### Turn on the AI reviewer and chat (optional)
 
 1. Get a free API key from <https://console.groq.com> (or use an OpenAI / Anthropic / Gemini key).
 2. Paste it under **AI settings** (top right of the app), **or** copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and put the key there.
+
+### Load notebooks from Kaggle (optional)
+
+GitHub links work without any setup. For Kaggle links, add your Kaggle username and API key under **AI settings**,
+or add `KAGGLE_USERNAME` and `KAGGLE_KEY` to `.streamlit/secrets.toml` (Kaggle > Settings > API > Create New Token).
 
 ## Deploy online (free)
 
@@ -100,12 +119,16 @@ optionally paste their own key under **AI settings**. Without any key, all rule-
 ```
 TTDS Project/
 ├── app.py                       Streamlit user interface
+├── gauge.py                     animated speed-test style result dial
 ├── leaklens/
 │   ├── notebook_parser.py       reads .ipynb / .py into code cells
 │   ├── code_checks.py           AST-based leakage rules for code
 │   ├── data_checks.py           dataset checks + impact test
 │   ├── llm_reviewer.py          AI reviewer (Groq / OpenAI / Claude / Gemini)
 │   ├── analyzer.py              runs everything, risk score, HTML/Markdown report
+│   ├── insights.py              data health, drift, fairness, overfitting, SHAP
+│   ├── fetch.py                 safe loading from GitHub / Kaggle links
+│   ├── notebook_export.py       AI-corrected code -> .ipynb
 │   └── models.py                Finding and Severity classes
 ├── demo/
 │   ├── loan_data.csv            synthetic loan data with planted leaks

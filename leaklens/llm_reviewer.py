@@ -259,3 +259,65 @@ def run_ai_review(provider: str, api_key: str, notebook_text: str, dataset_summa
             line=int(line) if isinstance(line, (int, float)) else None,
             columns=[str(c) for c in (a.get("columns") or [])], source="llm"))
     return review
+
+
+# ============================================================================ chat with the audit
+CHAT_SYSTEM = """You are the assistant inside LeakLens, a data leakage and model-trust auditor.
+You answer questions about ONE audit, described below (notebook, dataset summary, findings and model checks).
+Rules:
+- Base every answer on the audit evidence. Name the cell/line or column when relevant.
+- Use simple English for a student. Short paragraphs; a small code snippet when it helps.
+- If the user asks for code, write correct scikit-learn code that avoids leakage (split first, Pipeline).
+- If something is not in the audit, say so instead of guessing.
+- Politely decline questions unrelated to this project or data science.
+
+=== AUDIT ===
+{context}"""
+
+
+def _chat_call(provider: str, model: str, api_key: str, system: str, history: list[dict], timeout: int = 120) -> str:
+    if provider in ("Groq (free tier)", "OpenAI"):
+        url = ("https://api.groq.com/openai/v1/chat/completions" if provider.startswith("Groq")
+               else "https://api.openai.com/v1/chat/completions")
+        r = requests.post(url, timeout=timeout, headers={"Authorization": f"Bearer {api_key}"},
+                          json={"model": model, "temperature": 0.3, "max_tokens": 1500,
+                                "messages": [{"role": "system", "content": system}] + history})
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"]
+    if provider == "Anthropic (Claude)":
+        r = requests.post("https://api.anthropic.com/v1/messages", timeout=timeout,
+                          headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+                          json={"model": model, "max_tokens": 1500, "temperature": 0.3, "system": system,
+                                "messages": history})
+        r.raise_for_status()
+        return "".join(b.get("text", "") for b in r.json()["content"])
+    if provider == "Google Gemini":
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        contents = [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                    for m in history]
+        r = requests.post(url, params={"key": api_key}, timeout=timeout, json={
+            "systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1500}})
+        r.raise_for_status()
+        return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    raise ValueError(f"Unknown provider: {provider}")
+
+
+def chat_reply(provider: str, api_key: str, model: str, context: str, history: list[dict]) -> tuple[bool, str]:
+    """history: [{'role': 'user'|'assistant', 'content': str}, ...] ending with the user's question.
+    Returns (ok, text)."""
+    if not api_key:
+        return False, "Add an API key in AI settings to chat about your audit."
+    system = CHAT_SYSTEM.format(context=context[:30000])
+    try:
+        try:
+            return True, _chat_call(provider, model, api_key, system, history[-12:]).strip()
+        except requests.HTTPError as exc:
+            if not _is_model_error(exc):
+                raise
+            fallback = best_model(provider, [m for m in list_models(provider, api_key) if m != model])
+            if not fallback:
+                raise
+            return True, _chat_call(provider, fallback, api_key, system, history[-12:]).strip()
+    except Exception as exc:
+        return False, friendly_error(exc)
