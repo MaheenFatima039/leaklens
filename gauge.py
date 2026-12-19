@@ -11,9 +11,9 @@ import html
 import json
 import math
 
-INK, SURFACE, SURFACE2, LINE = "#0E1621", "#172231", "#1E2B3D", "#2B3A50"
-TEXT, MUTED, ACCENT = "#E6EDF5", "#8C9BB0", "#5BC8E8"
-RED, AMBER, YELLOW, GREEN = "#F2555A", "#F5A524", "#E8D35B", "#3DD68C"
+INK, SURFACE, SURFACE2, LINE = "#F6F5F2", "#FFFFFF", "#F0EFEB", "#E3E1DB"
+TEXT, MUTED, ACCENT = "#1C2430", "#6B7280", "#0E7CA8"
+RED, AMBER, YELLOW, GREEN = "#D93F45", "#D98200", "#B8920F", "#18965A"
 
 CX, CY, R = 160, 160, 124          # dial geometry (SVG units)
 SWEEP = 240                         # degrees, from -120 to +120
@@ -61,7 +61,7 @@ def gauge_html(score: int, verdict: str, readouts: list[dict], counts: dict[str,
 * {{ box-sizing:border-box; margin:0; padding:0; }}
 body {{ background:transparent; font-family:Manrope,'Segoe UI',sans-serif; color:{TEXT}; }}
 .wrap {{ display:flex; gap:28px; align-items:center; flex-wrap:wrap; background:{SURFACE}; border:1px solid {LINE};
-        border-radius:16px; padding:18px 26px; }}
+        border-radius:16px; padding:18px 26px; margin:2px; box-shadow:0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06); }}
 .dial {{ flex:0 0 340px; max-width:100%; }}
 .dial svg {{ width:100%; height:auto; display:block; }}
 .tick {{ fill:{MUTED}; font-size:12px; font-weight:600; }}
@@ -95,7 +95,7 @@ body {{ background:transparent; font-family:Manrope,'Segoe UI',sans-serif; color
         <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="40" y1="0" x2="280" y2="0">
           <stop offset="0" stop-color="{GREEN}"/><stop offset=".5" stop-color="{AMBER}"/><stop offset="1" stop-color="{RED}"/>
         </linearGradient>
-        <filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="4" result="b"/>
+        <filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2" result="b"/>
           <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
       </defs>
       <path d="{arc}" fill="none" stroke="{SURFACE2}" stroke-width="18" stroke-linecap="round"/>

@@ -29,10 +29,10 @@ DEMO = HERE / "demo"
 st.set_page_config(page_title="LeakLens", page_icon="🔍", layout="wide", initial_sidebar_state="collapsed")
 
 # --------------------------------------------------------------------------- design tokens
-INK, SURFACE, SURFACE2, LINE = "#0E1621", "#172231", "#1E2B3D", "#2B3A50"
-TEXT, MUTED, ACCENT = "#E6EDF5", "#8C9BB0", "#5BC8E8"
-SEV_COLOR = {"High": "#F2555A", "Medium": "#F5A524", "Low": "#E8D35B"}
-SAFE = "#3DD68C"
+INK, SURFACE, SURFACE2, LINE = "#F6F5F2", "#FFFFFF", "#F0EFEB", "#E3E1DB"
+TEXT, MUTED, ACCENT = "#1C2430", "#6B7280", "#0E7CA8"
+SEV_COLOR = {"High": "#D93F45", "Medium": "#D98200", "Low": "#B8920F"}
+SAFE = "#18965A"
 FONT = "Manrope, 'Segoe UI', sans-serif"
 
 st.markdown(f"""
@@ -74,6 +74,8 @@ html, body, .stApp, .stApp p, .stApp label, .stApp button, .stApp input, .stApp 
 .st-key-upload_panel, .st-key-summary_panel {{
     background:{SURFACE}; border:1px solid {LINE}; border-radius:14px; padding:22px 24px 22px;
 }}
+.st-key-upload_panel, .st-key-summary_panel, .ll-stat, .ll-bars, [class*="st-key-finding_"], .ll-issue,
+[data-testid="stChatMessage"] {{ box-shadow: 0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06); }}
 .ll-panel-title {{ font-weight:700; font-size:1.05rem; margin-bottom:2px; color:{TEXT}; }}
 .ll-panel-sub {{ color:{MUTED}; font-size:0.88rem; margin-bottom:12px; }}
 
@@ -85,8 +87,8 @@ html, body, .stApp, .stApp p, .stApp label, .stApp button, .stApp input, .stApp 
 .stButton button, .stDownloadButton button {{ border-radius:10px; font-weight:600; border:1px solid {LINE};
     background:{SURFACE2}; color:{TEXT}; }}
 .stButton button:hover, .stDownloadButton button:hover {{ border-color:{ACCENT}; color:{ACCENT}; }}
-.stButton button[kind="primary"] {{ background:{ACCENT}; color:{INK}; border:none; padding:0.7rem 1rem; font-size:1rem; }}
-.stButton button[kind="primary"]:hover {{ background:#7FD6F0; color:{INK}; }}
+.stButton button[kind="primary"] {{ background:{ACCENT}; color:#FFFFFF; border:none; padding:0.7rem 1rem; font-size:1rem; }}
+.stButton button[kind="primary"]:hover {{ background:#0B6A90; color:#FFFFFF; }}
 button:focus-visible {{ outline:2px solid {ACCENT} !important; outline-offset:2px; }}
 
 /* tabs */
@@ -97,7 +99,7 @@ button:focus-visible {{ outline:2px solid {ACCENT} !important; outline-offset:2p
 
 /* dashboard */
 .ll-verdict {{ font-size:1.65rem; font-weight:800; letter-spacing:-0.02em; line-height:1.2; margin:4px 0 10px; }}
-.ll-summary {{ color:#C3CEDB; line-height:1.65; font-size:0.98rem; max-width:52em; }}
+.ll-summary {{ color:#3D4654; line-height:1.65; font-size:0.98rem; max-width:52em; }}
 .ll-meta {{ color:{MUTED}; font-size:0.85rem; margin-top:10px; }}
 .ll-meta code {{ background:{SURFACE2}; color:{TEXT}; padding:1px 6px; border-radius:4px; }}
 .ll-stat {{ background:{SURFACE}; border:1px solid {LINE}; border-radius:12px; padding:16px 18px; height:100%; }}
@@ -112,12 +114,12 @@ button:focus-visible {{ outline:2px solid {ACCENT} !important; outline-offset:2p
 .ll-bars .h {{ font-weight:700; margin-bottom:6px; }}
 
 .ll-issue {{ background:{SURFACE}; border:1px solid {LINE}; border-left:4px solid; border-radius:12px; padding:12px 16px;
-    margin-bottom:10px; color:#C3CEDB; font-size:0.95rem; line-height:1.55; }}
+    margin-bottom:10px; color:#3D4654; font-size:0.95rem; line-height:1.55; }}
 .ll-issue b {{ color:{TEXT}; }}
 [data-testid="stChatMessage"] {{ background:{SURFACE}; border:1px solid {LINE}; border-radius:12px; }}
 [data-testid="stChatMessage"] h1, [data-testid="stChatMessage"] h2, [data-testid="stChatMessage"] h3 {{
     font-size:1.08rem; font-weight:700; margin:14px 0 6px; padding:0; }}
-.stDownloadButton button[kind="primary"] {{ background:{ACCENT}; color:{INK}; border:none; }}
+.stDownloadButton button[kind="primary"] {{ background:{ACCENT}; color:#FFFFFF; border:none; }}
 
 /* findings */
 [class*="st-key-finding_"] {{ background:{SURFACE}; border:1px solid {LINE}; border-left-width:4px;
@@ -126,17 +128,17 @@ button:focus-visible {{ outline:2px solid {ACCENT} !important; outline-offset:2p
 [class*="st-key-finding_Medium"] {{ border-left-color:{SEV_COLOR['Medium']}; }}
 [class*="st-key-finding_Low"] {{ border-left-color:{SEV_COLOR['Low']}; }}
 .ll-f-head {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; }}
-.ll-pill {{ font-size:0.75rem; font-weight:700; padding:3px 10px; border-radius:999px; color:{INK}; }}
+.ll-pill {{ font-size:0.75rem; font-weight:700; padding:3px 10px; border-radius:999px; color:#FFFFFF; }}
 .ll-f-title {{ font-weight:700; font-size:1.05rem; color:{TEXT}; }}
 .ll-f-where {{ color:{MUTED}; font-size:0.85rem; margin-left:auto; }}
-.ll-f-body {{ color:#C3CEDB; line-height:1.6; font-size:0.95rem; margin:10px 0 6px; max-width:60em; }}
+.ll-f-body {{ color:#3D4654; line-height:1.6; font-size:0.95rem; margin:10px 0 6px; max-width:60em; }}
 .ll-f-body b {{ color:{TEXT}; }}
 .ll-ai {{ font-size:0.85rem; color:{ACCENT}; margin-top:4px; }}
 [data-testid="stExpander"] {{ border:1px solid {LINE}; border-radius:10px; background:{SURFACE2}; }}
 [data-testid="stExpander"] summary {{ color:{TEXT}; }}
 
 .ll-empty {{ text-align:left; color:{MUTED}; padding:28px; border:1px dashed {LINE}; border-radius:12px; }}
-.ll-cell-note {{ color:#C3CEDB; font-size:0.9rem; margin:2px 0 6px; }}
+.ll-cell-note {{ color:#3D4654; font-size:0.9rem; margin:2px 0 6px; }}
 .ll-cell-h {{ font-weight:700; margin-top:14px; }}
 
 [data-testid="stPopover"] button {{ border-radius:999px; }}
@@ -731,7 +733,7 @@ with tabs[7]:
         pw = pd.Series(prof.feature_power).dropna().sort_values()
         hi = 0.97 if prof.power_metric == "ROC AUC" else 0.95
         mid = 0.90 if prof.power_metric == "ROC AUC" else 0.85
-        colors = [SEV_COLOR["High"] if v >= hi else SEV_COLOR["Medium"] if v >= mid else "#3E6E8E" for v in pw.values]
+        colors = [SEV_COLOR["High"] if v >= hi else SEV_COLOR["Medium"] if v >= mid else "#9DBBD0" for v in pw.values]
         fig = go.Figure(go.Bar(x=pw.values, y=pw.index, orientation="h", marker_color=colors,
                                text=[f"{v:.3f}" for v in pw.values], textposition="outside"))
         fig.add_vline(x=mid, line_dash="dot", line_color=SEV_COLOR["Medium"])
